@@ -1,0 +1,11 @@
+{
+  "name": "fit-n-meal-coach",
+  "displayName": "Fit&Meal Coach",
+  "logo": "assets/logo.png",
+  "description": "Fit&Meal 월간 CSV를 드래그앤드롭으로 불러와 트레이닝·영양·피부 코치와 양방향 채팅 분석 및 오프라인 HTML 대시보드를 제공하는 3사 공용 플러그인.",
+  "suggestedPrompts": [
+    "Fit&Meal Coach 워크벤치 패널을 열어서 내 CSV 데이터를 바로 살펴보자",
+    "내 fitnmeal CSV와 프로필을 분석해서 다음 주 맞춤형 운동 루틴과 점진적 과부하 플랜을 짜줘",
+    "식단 패턴과 일일피드백을 교차 분석해서 아토피/컨디션 트리거 가설과 개선안을 알려줘"
+  ]
+}

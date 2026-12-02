@@ -1,0 +1,306 @@
+/**
+ * Structured coaching profile (`user-profile.md`).
+ *
+ * File format: optional YAML frontmatter (structured fields, read by the workbench and analysis)
+ * followed by a markdown body (free-form memos per section, read by humans and agents).
+ *
+ *   ---
+ *   schema: 1
+ *   body: { height_cm: 180, goal: lean_gain, ... }
+ *   ...
+ *   ---
+ *   # Fit&Meal 개인 코칭 프로필
+ *   ## 1. 신체 · 목표
+ *   (memo)
+ *
+ * Design rules:
+ * - Every field is optional. A file without frontmatter (the pre-schema format) is valid: its body is
+ *   kept as memos, nothing is lost.
+ * - Parsing is lenient: a field with an invalid value is dropped from `profile` and reported in
+ *   `issues`, but the file is left as the user wrote it. Only YAML *syntax* errors are fatal.
+ * - Unknown keys are preserved across structured saves, so hand-added data is never discarded.
+ */
+import { isScalar, parseDocument, stringify, visit, YAMLParseError, type Document } from "yaml";
+import { z } from "zod";
+
+export const PROFILE_SCHEMA_VERSION = 1;
+
+const nonEmptyStrings = z.array(z.string().trim().min(1)).max(30);
+const range = (min: number, max: number) =>
+  z
+    .tuple([z.number().min(min).max(max), z.number().min(min).max(max)])
+    .refine(([a, b]) => a <= b, { message: "범위의 앞 값이 뒤 값보다 클 수 없습니다" });
+
+/** Field schemas per section. Kept flat so each field validates (and fails) independently. */
+const SECTION_FIELDS = {
+  body: {
+    height_cm: z.number().min(100).max(250),
+    goal: z.enum(["cut", "maintain", "lean_gain", "bulk"]),
+    target_weight_kg: range(30, 250),
+    focus: nonEmptyStrings,
+  },
+  training: {
+    days_per_week: z.number().int().min(1).max(7),
+    session_min: range(5, 300),
+    equipment: nonEmptyStrings,
+    split: z.number().int().min(1).max(7),
+    limits: nonEmptyStrings,
+  },
+  skin: {
+    areas: nonEmptyStrings,
+    type: z.string().trim().min(1).max(40),
+    status: z.enum(["stable", "watch", "flare"]),
+  },
+  condition: {
+    triggers: nonEmptyStrings,
+  },
+  diet: {
+    restrictions: nonEmptyStrings,
+    fixed_meals: nonEmptyStrings,
+    improve: nonEmptyStrings,
+  },
+  daily_log: {
+    metrics: z
+      .array(
+        z.object({
+          key: z.string().trim().min(1).max(30),
+          label: z.string().trim().min(1).max(30).optional(),
+          scale: z.enum(["1-5", "h", "yn"]),
+        }),
+      )
+      .max(12),
+  },
+} as const;
+
+type SectionFields = typeof SECTION_FIELDS;
+export type ProfileSectionKey = keyof SectionFields;
+export type CoachingProfile = {
+  [S in ProfileSectionKey]?: { [F in keyof SectionFields[S]]?: z.infer<SectionFields[S][F]> };
+};
+
+export const PROFILE_SECTION_KEYS = Object.keys(SECTION_FIELDS) as ProfileSectionKey[];
+
+/** Body sections, numbered like the pre-schema profile so its "## N." headings map onto them. */
+export const MEMO_SECTIONS: Array<{ key: MemoKey; heading: string }> = [
+  { key: "body", heading: "1. 신체 · 목표" },
+  { key: "training", heading: "2. 운동 환경" },
+  { key: "skin", heading: "3. 피부 · 컨디션" },
+  { key: "diet", heading: "4. 식단" },
+  { key: "daily_log", heading: "5. 일일 기록 형식" },
+];
+export type MemoKey = "body" | "training" | "skin" | "diet" | "daily_log";
+export type ProfileMemos = Partial<Record<MemoKey, string>> & { extra?: string };
+
+export interface ParsedProfile {
+  profile: CoachingProfile;
+  memos: ProfileMemos;
+  hasFrontmatter: boolean;
+  /** Non-fatal problems: invalid field values (dropped from `profile`), unexpected shapes. */
+  issues: string[];
+}
+
+export class ProfileSyntaxError extends Error {
+  constructor(
+    message: string,
+    readonly line: number | null,
+  ) {
+    super(message);
+    this.name = "ProfileSyntaxError";
+  }
+}
+
+const FRONTMATTER_RE = /^﻿?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+function splitFrontmatter(markdown: string): { yamlText: string | null; body: string; yamlStartLine: number } {
+  const m = FRONTMATTER_RE.exec(markdown);
+  if (!m) return { yamlText: null, body: markdown, yamlStartLine: 0 };
+  return { yamlText: m[1], body: markdown.slice(m[0].length), yamlStartLine: 2 };
+}
+
+function parseYamlDoc(yamlText: string, lineOffset: number): Document {
+  const doc = parseDocument(yamlText, { prettyErrors: true });
+  const err = doc.errors[0];
+  if (err) {
+    const line = err instanceof YAMLParseError && err.linePos ? err.linePos[0].line + lineOffset - 1 : null;
+    throw new ProfileSyntaxError(
+      `프로필 frontmatter(YAML) 문법 오류${line ? ` (${line}번째 줄)` : ""}: ${err.message.split("\n")[0]}`,
+      line,
+    );
+  }
+  return doc;
+}
+
+/** Splits the body into memos. `## N.` headings (old and new titles alike) map to section N. */
+function parseMemos(body: string): ProfileMemos {
+  const memos: ProfileMemos = {};
+  const extra: string[] = [];
+  let current: MemoKey | null = null;
+  let buffer: string[] = [];
+  const flush = () => {
+    const text = buffer.join("\n").trim();
+    if (text) {
+      if (current) memos[current] = memos[current] ? `${memos[current]}\n\n${text}` : text;
+      else extra.push(text);
+    }
+    buffer = [];
+  };
+  for (const line of body.split(/\r?\n/)) {
+    if (/^#\s/.test(line)) continue; // document title, regenerated on save
+    const heading = /^##\s+(\d+)\s*[.)]?/.exec(line);
+    if (heading) {
+      flush();
+      current = MEMO_SECTIONS[Number(heading[1]) - 1]?.key ?? null;
+      if (!current) buffer.push(line); // unknown numbered heading: keep it verbatim in extra
+      continue;
+    }
+    if (/^##\s+기타 메모\s*$/.test(line)) {
+      flush(); // our own "extra" heading: its content goes to memos.extra, the heading is regenerated
+      current = null;
+      continue;
+    }
+    if (/^##\s/.test(line)) {
+      flush();
+      current = null;
+      buffer.push(line);
+      continue;
+    }
+    buffer.push(line);
+  }
+  flush();
+  if (extra.length) memos.extra = extra.join("\n\n");
+  return memos;
+}
+
+/** Validates each known field on its own; invalid ones are dropped and reported. */
+function extractProfile(raw: unknown, issues: string[]): CoachingProfile {
+  const profile: CoachingProfile = {};
+  if (raw === null || raw === undefined) return profile;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    issues.push("frontmatter는 `키: 값` 형태여야 합니다.");
+    return profile;
+  }
+  const root = raw as Record<string, unknown>;
+  if (root.schema !== undefined && root.schema !== PROFILE_SCHEMA_VERSION) {
+    issues.push(`알 수 없는 프로필 schema 버전(${String(root.schema)})입니다. 읽을 수 있는 필드만 사용합니다.`);
+  }
+  for (const section of PROFILE_SECTION_KEYS) {
+    const value = root[section];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "object" || Array.isArray(value)) {
+      issues.push(`${section}: 하위 항목을 가진 객체여야 합니다.`);
+      continue;
+    }
+    const fields = SECTION_FIELDS[section] as Record<string, z.ZodType>;
+    const out: Record<string, unknown> = {};
+    for (const [field, schema] of Object.entries(fields)) {
+      const fv = (value as Record<string, unknown>)[field];
+      if (fv === undefined || fv === null) continue;
+      const res = schema.safeParse(fv);
+      if (res.success) out[field] = res.data;
+      else issues.push(`${section}.${field}: ${res.error.issues[0]?.message ?? "올바르지 않은 값"} (무시됨)`);
+    }
+    if (Object.keys(out).length) (profile as Record<string, unknown>)[section] = out;
+  }
+  return profile;
+}
+
+/** Throws ProfileSyntaxError on broken YAML; everything else is reported in `issues`. */
+export function parseProfileMarkdown(markdown: string): ParsedProfile {
+  const { yamlText, body, yamlStartLine } = splitFrontmatter(markdown);
+  const issues: string[] = [];
+  let profile: CoachingProfile = {};
+  if (yamlText !== null) {
+    const doc = parseYamlDoc(yamlText, yamlStartLine);
+    profile = extractProfile(doc.toJS(), issues);
+  }
+  return { profile, memos: parseMemos(body), hasFrontmatter: yamlText !== null, issues };
+}
+
+/** Strict validation for structured saves from the form: any invalid field rejects the save. */
+/**
+ * Optional `body.pace_pct_per_week: [min, max]` (monthly review goal pace override). Read straight from
+ * the frontmatter because it is deliberately not in SECTION_FIELDS: unknown keys survive form saves
+ * (serializeProfile carries them over), while a known field the form doesn't edit would be dropped.
+ */
+export function readPaceOverride(markdown: string): [number, number] | null {
+  try {
+    const { yamlText, yamlStartLine } = splitFrontmatter(markdown);
+    if (yamlText === null) return null;
+    const js = parseYamlDoc(yamlText, yamlStartLine).toJS() as { body?: { pace_pct_per_week?: unknown } } | null;
+    const res = range(-3, 3).safeParse(js?.body?.pace_pct_per_week);
+    return res.success ? res.data : null;
+  } catch {
+    return null;
+  }
+}
+
+export function validateProfileStrict(input: unknown): { profile: CoachingProfile; issues: string[] } {
+  const issues: string[] = [];
+  const profile = extractProfile(input, issues);
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    for (const key of Object.keys(input as object)) {
+      if (key !== "schema" && !PROFILE_SECTION_KEYS.includes(key as ProfileSectionKey)) {
+        issues.push(`알 수 없는 섹션: ${key}`);
+      }
+    }
+  }
+  return { profile, issues };
+}
+
+/** Short arrays of scalars (ranges, chip lists) read better inline: `[68, 71]`. */
+function compactFlowLists(doc: Document): void {
+  visit(doc, {
+    Seq(_, node) {
+      if (node.items.length <= 8 && node.items.every((item) => isScalar(item))) node.flow = true;
+    },
+  });
+}
+
+/**
+ * Builds the file from structured fields + memos. When `previousMarkdown` is given, keys this
+ * schema doesn't know (top-level and inside known sections) are carried over unchanged.
+ */
+export function serializeProfile(
+  profile: CoachingProfile,
+  memos: ProfileMemos,
+  previousMarkdown?: string,
+): string {
+  let preserved: Record<string, unknown> = {};
+  if (previousMarkdown) {
+    try {
+      const { yamlText, yamlStartLine } = splitFrontmatter(previousMarkdown);
+      if (yamlText !== null) {
+        const js = parseYamlDoc(yamlText, yamlStartLine).toJS();
+        if (js && typeof js === "object" && !Array.isArray(js)) preserved = js as Record<string, unknown>;
+      }
+    } catch {
+      // A broken previous file has nothing reliable to preserve.
+    }
+  }
+
+  const out: Record<string, unknown> = { schema: PROFILE_SCHEMA_VERSION };
+  for (const section of PROFILE_SECTION_KEYS) {
+    const known = Object.keys(SECTION_FIELDS[section]);
+    const prev = preserved[section];
+    const unknownFields =
+      prev && typeof prev === "object" && !Array.isArray(prev)
+        ? Object.fromEntries(Object.entries(prev as Record<string, unknown>).filter(([k]) => !known.includes(k)))
+        : {};
+    const merged = { ...unknownFields, ...((profile[section] as Record<string, unknown> | undefined) ?? {}) };
+    if (Object.keys(merged).length) out[section] = merged;
+  }
+  for (const [key, value] of Object.entries(preserved)) {
+    if (key !== "schema" && !PROFILE_SECTION_KEYS.includes(key as ProfileSectionKey)) out[key] = value;
+  }
+
+  const doc = parseDocument(stringify(out));
+  compactFlowLists(doc);
+  const yamlText = doc.toString({ lineWidth: 0 }).trimEnd();
+
+  const bodyParts = ["# Fit&Meal 개인 코칭 프로필"];
+  for (const { key, heading } of MEMO_SECTIONS) {
+    bodyParts.push(`## ${heading}\n${memos[key]?.trim() ?? ""}`.trimEnd());
+  }
+  if (memos.extra?.trim()) bodyParts.push(`## 기타 메모\n${memos.extra.trim()}`);
+  return `---\n${yamlText}\n---\n\n${bodyParts.join("\n\n")}\n`;
+}

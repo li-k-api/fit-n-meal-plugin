@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "fitnmeal": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/mcp-server/dist/server.mjs",
+        "--plugin-root",
+        "${PLUGIN_ROOT}",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

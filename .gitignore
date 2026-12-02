@@ -1,0 +1,13 @@
+# Personal health/workout data and local reports
+*.csv
+user-profile.md
+reports/
+.fitnmeal-data/
+
+# Node dependencies
+**/node_modules/
+
+# Python / OS artifacts
+__pycache__/
+*.py[cod]
+.DS_Store

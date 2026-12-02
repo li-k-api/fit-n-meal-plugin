@@ -1,0 +1,509 @@
+/**
+ * 한눈에 보기 (docs/workbench.html#glance): six cards that fit one screen.
+ * One-line verdict → weight / workout / diet tiles → the habit that moved weight most (only when the
+ * comparison is solid) → commitments → coach picks → a small data line.
+ * Every card names its matching 자세히 section (`data-detail-jump="<tab>#<section id>"`).
+ */
+import { goalPrompt } from "./profileGoals";
+import { monthLabel, type MonthlyReview } from "./monthlyReview";
+
+type Json = Record<string, any>;
+
+export interface GlanceInput {
+  analysis: Json;
+  review: MonthlyReview | null | undefined;
+  profile: Json | undefined;
+  period: string | undefined;
+  /** Metric whose "약속으로 담기" call is in flight (its button is disabled). */
+  adoptBusy?: string | null;
+  /** AI briefing lines; each one that is present replaces the rule line (numbers and charts stay rule-based). */
+  ai?: { headline?: string; weight?: string; workout?: string; diet?: string } | null;
+}
+
+/** An AI line usable on a card: non-empty, and cut at 80 characters so a long answer can't break the layout. */
+function aiLine(v: unknown): string | null {
+  if (typeof v !== "string" || !v.trim()) return null;
+  const t = v.trim();
+  return t.length > 80 ? `${t.slice(0, 79)}…` : t;
+}
+
+const NUTRIENTS: Array<{ key: string; label: string; goodHigh: boolean }> = [
+  { key: "protein", label: "단백질", goodHigh: true },
+  { key: "fiber", label: "식이섬유", goodHigh: true },
+  { key: "refined_carb", label: "정제탄수", goodHigh: false },
+  { key: "fat", label: "유분·지방", goodHigh: false },
+  { key: "sodium", label: "나트륨", goodHigh: false },
+];
+
+/** Diet habits that can move next-morning weight, in the order ties are broken. */
+const IMPACT_HABITS: Array<{ key: string; label: string; withText: string; withoutText: string }> = [
+  { key: "late_night", label: "야식", withText: "야식 먹은 다음 날", withoutText: "안 먹은 다음 날" },
+  { key: "high_sodium", label: "짠 식사", withText: "짜게 먹은 다음 날", withoutText: "아닌 다음 날" },
+  { key: "high_refined_carb", label: "정제탄수", withText: "정제탄수 많은 다음 날", withoutText: "아닌 다음 날" },
+];
+const IMPACT_MIN_DAYS = 5;
+const IMPACT_MIN_GAP_KG = 0.1;
+
+const FOCUS_TO_PART: Record<string, string> = { shoulder: "어깨", chest: "가슴", back: "등", legs: "하체", arms: "팔", core: "코어" };
+
+const MAX_ACTIVE_PER_MONTH = 3;
+
+function esc(value: unknown): string {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function n(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function fmt(v: number | null, digits = 1): string {
+  return v == null ? "-" : String(Number(v.toFixed(digits)));
+}
+
+function signed(v: number, digits = 1, unit = ""): string {
+  const s = fmt(v, digits);
+  return `${v > 0 ? "+" : v < 0 ? "−" : ""}${s.replace("-", "")}${unit}`;
+}
+
+/** Josa 이/가 after a Korean word (falls back to 이/가 when the last letter isn't Hangul). */
+function iGa(word: string): string {
+  const code = word.charCodeAt(word.length - 1) - 0xac00;
+  if (code < 0 || code > 11171) return `${word}이(가)`;
+  return `${word}${code % 28 ? "이" : "가"}`;
+}
+
+function periodRange(period: string | undefined, timeline: Json[]): { start: Date; days: number } | null {
+  const m = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/.exec(period ?? "");
+  let start: Date | null = null;
+  let end: Date | null = null;
+  if (m) {
+    start = new Date(`${m[1]}T00:00:00Z`);
+    end = new Date(`${m[2]}T00:00:00Z`);
+  } else {
+    const dates = timeline.map((t) => String(t.date ?? "")).filter(Boolean).sort();
+    if (dates.length) {
+      start = new Date(`${dates[0]}T00:00:00Z`);
+      end = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
+    }
+  }
+  if (!start || !end || Number.isNaN(start.getTime()) || end < start) return null;
+  return { start, days: Math.round((end.getTime() - start.getTime()) / 86400000) + 1 };
+}
+
+function more(target: string, label = "자세히"): string {
+  return `<button type="button" class="link-btn gl-more" data-detail-jump="${esc(target)}">${label} →</button>`;
+}
+
+function badge(text: string, tone: "good" | "warn" | "neutral"): string {
+  const cls = tone === "good" ? "is-good" : tone === "warn" ? "is-warn" : "";
+  return `<span class="mini-pill ${cls}">${esc(text)}</span>`;
+}
+
+/* ─── mini charts ─────────────────────────────────────────────── */
+
+/**
+ * Weight tile chart: the 7-day average as a line with a soft area under it, each day's weight as a faint dot,
+ * an end marker, and the start/end dates. A target range within 1kg of the data widens the scale and shows as
+ * a band; a farther one becomes an edge label ("목표 71–72kg ↑") so the line doesn't flatten.
+ */
+function weightMini(series: Json[], range: [number, number] | null): string {
+  const rows = series
+    .map((p) => ({ date: String(p.date ?? ""), day: Date.parse(String(p.date ?? "")), raw: n(p.weight_kg), avg: n(p.ma7_kg) ?? n(p.weight_kg) }))
+    .filter((r): r is { date: string; day: number; raw: number | null; avg: number } => r.avg != null && Number.isFinite(r.day));
+  if (rows.length < 2) return "";
+  const values = rows.flatMap((r) => (r.raw != null ? [r.raw, r.avg] : [r.avg]));
+  let lo = Math.min(...values) - 0.3;
+  let hi = Math.max(...values) + 0.3;
+  let edge: "above" | "below" | null = null;
+  if (range) {
+    if (range[0] <= hi + 1 && range[1] >= lo - 1) {
+      lo = Math.min(lo, range[0] - 0.2);
+      hi = Math.max(hi, range[1] + 0.2);
+    } else {
+      edge = range[0] > hi ? "above" : "below";
+    }
+  }
+  if (hi - lo < 1.5) {
+    const mid = (hi + lo) / 2;
+    lo = mid - 0.75;
+    hi = mid + 0.75;
+  }
+  const H = 60;
+  const y = (v: number) => 4 + (1 - (v - lo) / (hi - lo)) * (H - 8);
+  const d0 = rows[0].day;
+  const span = Math.max(rows[rows.length - 1].day - d0, 1);
+  const x = (day: number) => ((day - d0) / span) * 100;
+  const pts = rows.map((r) => `${x(r.day).toFixed(2)},${y(r.avg).toFixed(2)}`);
+  const area = `M${pts[0]} L${pts.slice(1).join(" L")} L100,${H} L0,${H} Z`;
+  const dot = (cx: number, cy: number, cls: string) =>
+    `<line class="${cls}" x1="${cx.toFixed(2)}" y1="${cy.toFixed(2)}" x2="${cx.toFixed(2)}" y2="${cy.toFixed(2)}" vector-effect="non-scaling-stroke" />`;
+  const raws = rows.filter((r) => r.raw != null).map((r) => dot(x(r.day), y(r.raw as number), "gl-wraw")).join("");
+  const last = rows[rows.length - 1];
+  let band = "";
+  let bandLabel = "";
+  if (range && !edge) {
+    const top = y(range[1]);
+    const bottom = y(range[0]);
+    band = `
+      <rect class="gl-band" x="0" y="${top.toFixed(2)}" width="100" height="${(bottom - top).toFixed(2)}" />
+      <line class="gl-band-edge" x1="0" x2="100" y1="${top.toFixed(2)}" y2="${top.toFixed(2)}" vector-effect="non-scaling-stroke" />
+      <line class="gl-band-edge" x1="0" x2="100" y1="${bottom.toFixed(2)}" y2="${bottom.toFixed(2)}" vector-effect="non-scaling-stroke" />`;
+    bandLabel = `<span class="gl-wtarget" style="top:${((top / H) * 100).toFixed(1)}%">목표 ${fmt(range[0])}–${fmt(range[1])}kg</span>`;
+  }
+  const edgeLabel = range && edge ? `<span class="gl-wedge">목표 ${fmt(range[0])}–${fmt(range[1])}kg ${edge === "above" ? "↑ 위쪽" : "↓ 아래쪽"}</span>` : "";
+  const md = (iso: string) => {
+    const m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
+    return m ? `${Number(m[1])}/${Number(m[2])}` : iso;
+  };
+  const label = `7일 평균 체중 ${md(rows[0].date)} ${fmt(rows[0].avg)}kg에서 ${md(last.date)} ${fmt(last.avg)}kg${range ? `, 목표 ${fmt(range[0])}~${fmt(range[1])}kg` : ""}`;
+  return `
+    <div class="gl-wchart" role="img" aria-label="${esc(label)}">
+      <svg class="gl-wsvg" viewBox="0 0 100 ${H}" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="gl-warea-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="currentColor" stop-opacity="0.24" />
+            <stop offset="1" stop-color="currentColor" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+        ${band}
+        <path class="gl-warea" d="${area}" fill="url(#gl-warea-fill)" />
+        ${raws}
+        <polyline class="gl-wline" points="${pts.join(" ")}" fill="none" vector-effect="non-scaling-stroke" />
+        ${dot(x(last.day), y(last.avg), "gl-wend-ring")}${dot(x(last.day), y(last.avg), "gl-wend")}
+      </svg>
+      ${bandLabel}
+      <div class="gl-waxis num" aria-hidden="true"><span>${esc(md(rows[0].date))}</span>${edgeLabel}<span>${esc(md(last.date))}</span></div>
+    </div>`;
+}
+
+function weeklyBars(sessionDates: string[], range: { start: Date; days: number }, target: number | null): string {
+  const weeks = Math.ceil(range.days / 7);
+  if (weeks < 1) return "";
+  const counts = new Array(weeks).fill(0);
+  for (const d of sessionDates) {
+    const t = new Date(`${d}T00:00:00Z`).getTime();
+    const idx = Math.floor((t - range.start.getTime()) / (7 * 86400000));
+    if (idx >= 0 && idx < weeks) counts[idx] += 1;
+  }
+  const lastDays = range.days - (weeks - 1) * 7;
+  const max = Math.max(...counts, target ?? 0, 1);
+  const slot = 100 / weeks;
+  const bw = Math.min(slot * 0.62, 16);
+  const bars = counts
+    .map((c, i) => {
+      const h = (c / max) * 28;
+      const partial = i === weeks - 1 && lastDays < 7;
+      return `<rect class="gl-bar${partial ? " is-partial" : ""}" x="${(i * slot + (slot - bw) / 2).toFixed(1)}" y="${(32 - h).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(h, c ? 1.5 : 0).toFixed(1)}" rx="1.5" />`;
+    })
+    .join("");
+  const goal = target ? `<line class="gl-goal" x1="0" x2="100" y1="${(32 - (target / max) * 28).toFixed(1)}" y2="${(32 - (target / max) * 28).toFixed(1)}" vector-effect="non-scaling-stroke" />` : "";
+  const label = counts.map((c, i) => `${i + 1}주차 ${c}회`).join(", ");
+  return `<svg class="gl-mini" viewBox="0 0 100 34" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">${bars}${goal}</svg>`;
+}
+
+/**
+ * Each nutrient on its 1–5 scale: the good side of 3.0 is shaded (above 3 for 식이섬유 · 단백질, below 3 for
+ * 정제탄수 · 지방 · 나트륨), a tick marks 3.0, and a dot marks this month. The value and 부족 · 높음 · 양호 stay as
+ * text, so the scale itself is decorative.
+ */
+function nutrientBars(items: Array<{ label: string; value: number; bad: boolean; goodHigh: boolean }>): string {
+  const pos = (v: number) => ((Math.max(1, Math.min(5, v)) - 1) / 4) * 100;
+  return `<div class="gl-nbars">${items
+    .map((it) => {
+      const state = it.bad ? (it.goodHigh ? "부족" : "높음") : "양호";
+      const zone = it.goodHigh ? `left:50%;right:0` : `left:0;right:50%`;
+      return `
+      <div class="gl-nbar">
+        <span class="gl-nbar-label">${esc(it.label)}</span>
+        <span class="gl-nscale" aria-hidden="true">
+          <span class="gl-nscale-zone" style="${zone}"></span>
+          <span class="gl-nscale-mid"></span>
+          <span class="gl-nscale-dot${it.bad ? " is-warn" : ""}" style="left:${pos(it.value).toFixed(1)}%"></span>
+        </span>
+        <span class="num gl-nbar-value">${fmt(it.value)}</span>
+        <span class="gl-nbar-state${it.bad ? " is-warn" : ""}">${state}</span>
+      </div>`;
+    })
+    .join("")}</div>`;
+}
+
+/* ─── cards ───────────────────────────────────────────────────── */
+
+interface WorkoutFacts {
+  perWeek: number | null;
+  target: number | null;
+  met: boolean | null;
+  line: string;
+}
+
+function workoutFacts(wo: Json, profile: Json | undefined): WorkoutFacts {
+  const perWeek = n(wo.avg_sessions_per_week);
+  const target = n(profile?.training?.days_per_week);
+  const met = perWeek != null && target != null ? perWeek >= target - 0.25 : null;
+  const parts = Object.entries((wo.body_parts ?? {}) as Record<string, Json>)
+    .filter(([name]) => name !== "기타")
+    .map(([name, v]) => ({ name, share: n(v.set_share_pct) ?? 0 }));
+  const focus = new Set(((profile?.body?.focus ?? []) as string[]).map((f) => FOCUS_TO_PART[f] ?? f));
+  let line = "";
+  if (parts.length) {
+    const avg = parts.reduce((a, p) => a + p.share, 0) / parts.length;
+    const lowFocus = parts.filter((p) => focus.has(p.name) && p.share < avg).sort((a, b) => a.share - b.share)[0];
+    const pool = parts.filter((p) => p.name !== "코어" || focus.has("코어"));
+    const lowest = (pool.length ? pool : parts).sort((a, b) => a.share - b.share)[0];
+    if (lowFocus) line = `중점 부위 ${iGa(lowFocus.name)} 전체 세트의 ${fmt(lowFocus.share, 0)}%로 적어요`;
+    else if (lowest) line = `${iGa(lowest.name)} 전체 세트의 ${fmt(lowest.share, 0)}%로 가장 적어요`;
+  }
+  return { perWeek, target, met, line };
+}
+
+function dietFacts(meal: Json): {
+  score: number | null;
+  worst: { label: string; value: number; goodHigh: boolean } | null;
+  bars: Array<{ label: string; value: number; bad: boolean; goodHigh: boolean }>;
+} {
+  const nut = (meal.overall?.nutrients ?? {}) as Json;
+  const rows = NUTRIENTS.map((d) => ({ ...d, value: n(nut[d.key]) }))
+    .filter((r): r is typeof r & { value: number } => r.value != null)
+    .map((r) => ({ ...r, badness: r.goodHigh ? 3 - r.value : r.value - 3 }));
+  const bad = rows.filter((r) => r.badness > 0).sort((a, b) => b.badness - a.badness);
+  const shown = bad.slice(0, 2);
+  const protein = rows.find((r) => r.key === "protein");
+  if (protein && !shown.includes(protein)) shown.unshift(protein);
+  for (const r of rows) if (shown.length < 3 && !shown.includes(r)) shown.push(r);
+  return {
+    score: n(meal.overall?.avg_score),
+    worst: bad[0] ? { label: bad[0].label, value: bad[0].value, goodHigh: bad[0].goodHigh } : null,
+    bars: shown.slice(0, 3).map((r) => ({ label: r.label, value: r.value, bad: r.badness > 0, goodHigh: r.goodHigh })),
+  };
+}
+
+interface Impact {
+  habit: (typeof IMPACT_HABITS)[number];
+  withD: number;
+  withoutD: number;
+  withN: number;
+  withoutN: number;
+}
+
+/** The diet habit with the largest next-day weight gap, or null when no comparison is solid enough. */
+export function pickImpact(correlations: Json | undefined): Impact | null {
+  const table = (correlations?.next_day_weight_impact ?? {}) as Json;
+  let best: Impact | null = null;
+  for (const habit of IMPACT_HABITS) {
+    const row = table[habit.key] ?? {};
+    const withD = n(row.with_avg_delta_kg);
+    const withoutD = n(row.without_avg_delta_kg);
+    const withN = n(row.with_n) ?? 0;
+    const withoutN = n(row.without_n) ?? 0;
+    if (withD == null || withoutD == null || withN < IMPACT_MIN_DAYS || withoutN < IMPACT_MIN_DAYS) continue;
+    const gap = withD - withoutD;
+    if (gap < IMPACT_MIN_GAP_KG) continue;
+    if (!best || gap > best.withD - best.withoutD) best = { habit, withD, withoutD, withN, withoutN };
+  }
+  return best;
+}
+
+function verdictLine(w: WorkoutFacts, diet: ReturnType<typeof dietFacts>, impact: Impact | null): string {
+  const first =
+    w.met === true ? "운동은 목표대로 했고" : w.met === false ? "운동은 목표보다 적었고" : w.perWeek != null ? `운동은 주 ${fmt(w.perWeek)}회 했고` : "";
+  const second = impact
+    ? `${iGa(impact.habit.label)} 체중을 흔들었어요`
+    : diet.worst
+      ? `식단은 ${iGa(diet.worst.label)} 가장 아쉬워요`
+      : diet.score != null
+        ? "식단도 고르게 유지했어요"
+        : "";
+  if (first && second) return `${first}, ${second}`;
+  return first ? `${first.replace(/고$/, "어요")}` : second || "이번 달 기록을 정리했어요";
+}
+
+function commitmentsCard(review: MonthlyReview | null | undefined): string {
+  if (!review || review.error) return "";
+  const c = review.commitments;
+  const graded = c?.graded ?? [];
+  const upcoming = c?.upcoming ?? [];
+  const words: Record<string, string> = { achieved: "달성", partial: "부분 달성", missed: "미달", insufficient_data: "데이터 부족" };
+  let head: string;
+  let line: string;
+  if (graded.length) {
+    const achieved = graded.filter((g) => g.result?.grade === "achieved").length;
+    head = `${monthLabel(review.month)} 약속${review.complete ? "" : " · 중간 점검"}`;
+    line = graded.map((g) => `${esc(g.title)} ${words[g.result?.grade ?? "insufficient_data"]}`).join(" · ");
+    head += ` ${badge(`${achieved}/${graded.length} 달성`, achieved ? "good" : "neutral")}`;
+  } else if (upcoming.length) {
+    head = `${monthLabel(upcoming[0].targetMonth)} 약속 ${upcoming.length}개 진행 중`;
+    line = upcoming.map((u) => esc(u.title)).join(" · ");
+  } else {
+    return "";
+  }
+  return `
+    <section class="gl-card gl-wide" aria-label="약속 진행">
+      <div class="gl-label">${head}</div>
+      <p class="gl-line">${line}</p>
+      <button type="button" class="link-btn gl-more" data-nav="review">이달의 약속 →</button>
+    </section>`;
+}
+
+/** Coach picks: suggestions with a default target (monthly_review.default_target), one click to adopt. */
+function picksCard(review: MonthlyReview | null | undefined, adoptBusy: string | null | undefined): string {
+  const picks = (((review as Json | null | undefined)?.suggested_metrics ?? []) as Json[]).filter((p) => p.target && p.title);
+  if (!review || review.error || review.is_latest_month === false || !picks.length) return "";
+  const target = nextMonth(review.month);
+  const active = (review.commitments?.upcoming ?? []).filter((c) => c.targetMonth === target).length;
+  const full = active >= MAX_ACTIVE_PER_MONTH;
+  const unit = (u: string) => (u === "회/주" ? "회" : u === "세트/주" ? "세트" : u);
+  const rows = picks
+    .slice(0, 2)
+    .map(
+      (p) => `
+      <li class="gl-pick">
+        <div class="gl-pick-text">
+          <span class="gl-pick-title">${esc(p.title)}</span>
+          <span class="gl-pick-meta">지금 <span class="num">${esc(fmt(n(p.value), 2))}${esc(unit(p.unit ?? ""))}</span> · ${esc(p.reason_text ?? "")}</span>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary" data-adopt-metric="${esc(p.metric)}" data-adopt-reason="${esc(p.reason ?? "")}"
+          ${full || adoptBusy ? "disabled" : ""} ${full ? 'aria-describedby="gl-picks-full"' : ""}>약속으로 담기</button>
+      </li>`,
+    )
+    .join("");
+  return `
+    <section class="gl-card gl-wide" aria-label="코치 추천">
+      <div class="gl-label"><span>코치 추천 · ${monthLabel(target)}에 해볼 것</span><span class="muted num">담은 약속 ${active}/${MAX_ACTIVE_PER_MONTH}</span></div>
+      <ul class="gl-picks">${rows}</ul>
+      ${full ? `<p id="gl-picks-full" class="gl-line">${monthLabel(target)} 약속 3개를 모두 담았어요. 하나를 그만둬야 더 담을 수 있어요.</p>` : ""}
+      <button type="button" class="link-btn gl-more" data-nav="review">목표 숫자 바꾸기 · 이달의 약속 →</button>
+    </section>`;
+}
+
+function nextMonth(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  const idx = y * 12 + m;
+  return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, "0")}`;
+}
+
+export function renderGlanceView(input: GlanceInput): string {
+  const { analysis, review, profile } = input;
+  const wo = analysis.workout ?? {};
+  const meal = analysis.meal ?? {};
+  const weight = analysis.weight ?? {};
+  const timeline = (analysis.timeline ?? []) as Json[];
+  const range = periodRange(input.period, timeline);
+  const domains = analysis.available_domains ?? {};
+
+  const w = workoutFacts(wo, profile);
+  const diet = dietFacts(meal);
+  const impact = pickImpact(analysis.correlations);
+  const ai = input.ai ?? null;
+
+  // Weight tile
+  const ma7 = n(weight.latest_ma7_kg) ?? n(weight.latest_kg);
+  const tr = profile?.body?.target_weight_kg;
+  const target: [number, number] | null = Array.isArray(tr) && tr.length === 2 ? [Number(tr[0]), Number(tr[1])] : null;
+  const net = n(weight.net_change_kg);
+  let weightBadge = "";
+  let weightLine = net != null ? `한 달 ${signed(net, 1, "kg")}` : "";
+  if (ma7 != null && target) {
+    const inRange = ma7 >= target[0] && ma7 <= target[1];
+    weightBadge = badge(inRange ? "범위 안" : "범위 밖", inRange ? "good" : "warn");
+    const gap = ma7 < target[0] ? target[0] - ma7 : ma7 - target[1];
+    weightLine += `${weightLine ? ", " : ""}${inRange ? `목표 ${target[0]}~${target[1]}kg 안` : `목표보다 ${fmt(gap)}kg ${ma7 < target[0] ? "아래" : "위"}`}`;
+  }
+  const weightTile = domains.weight
+    ? `
+      <section class="gl-card" aria-label="체중">
+        <div class="gl-label"><span>체중 · 7일 평균</span>${weightBadge}</div>
+        <div class="gl-big num">${fmt(ma7)}<small>kg</small></div>
+        ${weightMini(weight.series ?? [], target)}
+        <p class="gl-line">${esc(aiLine(ai?.weight) ?? weightLine)}</p>
+        ${target ? "" : `<div class="gl-goal-link">${goalPrompt("body", "목표 체중 입력")}</div>`}
+        ${more("comprehensive#comp-step-1")}
+      </section>`
+    : "";
+
+  // Workout tile
+  const sessionDates = ((wo.sessions_detail ?? []) as Json[]).map((s) => String(s.date ?? "")).filter(Boolean);
+  const workoutTile = domains.workout
+    ? `
+      <section class="gl-card" aria-label="운동">
+        <div class="gl-label"><span>운동 · 주당 횟수</span>${w.met == null ? "" : badge(w.met ? "목표 달성" : "목표 미달", w.met ? "good" : "warn")}</div>
+        <div class="gl-big num">${fmt(w.perWeek)}<small>회${w.target ? ` / 목표 ${w.target}` : ""}</small></div>
+        ${range ? weeklyBars(sessionDates, range, w.target) : ""}
+        <p class="gl-line">${esc(aiLine(ai?.workout) ?? w.line)}</p>
+        ${w.target ? "" : `<div class="gl-goal-link">${goalPrompt("training", "주당 목표 횟수 입력")}</div>`}
+        ${more("workout#wo-step-1")}
+      </section>`
+    : "";
+
+  // Diet tile
+  const dietLine = diet.worst
+    ? `${iGa(diet.worst.label)} ${fmt(diet.worst.value)}${diet.worst.goodHigh ? "로 가장 부족해요" : "로 가장 높아요"}`
+    : "5대 지표가 고르게 3점 안팎이에요";
+  const dietTile = domains.meal
+    ? `
+      <section class="gl-card" aria-label="식단">
+        <div class="gl-label"><span>식단 · 평균 점수</span>${diet.score == null ? "" : badge(diet.score >= 3 ? "양호" : "개선 필요", diet.score >= 3 ? "good" : "warn")}</div>
+        <div class="gl-big num">${fmt(diet.score, 2)}<small> / 5</small></div>
+        ${nutrientBars(diet.bars)}
+        <p class="gl-line">${esc(aiLine(ai?.diet) ?? dietLine)}</p>
+        ${more("diet#diet-step-1")}
+      </section>`
+    : "";
+
+  // Impact card (hidden unless both sides have enough days and the gap is meaningful)
+  let impactCard = "";
+  if (impact) {
+    const max = Math.max(Math.abs(impact.withD), Math.abs(impact.withoutD), 0.1);
+    const bar = (v: number, cls: string) => {
+      const width = (Math.abs(v) / max) * 50;
+      const left = v >= 0 ? 50 : 50 - width;
+      return `<span class="gl-cmp-track"><i class="${cls}" style="left:${left.toFixed(1)}%;width:${Math.max(width, 1).toFixed(1)}%"></i><b class="gl-cmp-zero"></b></span>`;
+    };
+    impactCard = `
+      <section class="gl-card gl-wide" aria-label="이번 달 체중을 가장 흔든 습관">
+        <div class="gl-label">이번 달 체중을 가장 흔든 습관</div>
+        <div class="gl-cmp">
+          <div class="gl-cmp-row"><span>${esc(impact.habit.withText)}</span>${bar(impact.withD, "is-warn")}<span class="num">${signed(impact.withD, 2, "kg")}</span></div>
+          <div class="gl-cmp-row"><span>${esc(impact.habit.withoutText)}</span>${bar(impact.withoutD, "")}<span class="num">${signed(impact.withoutD, 2, "kg")}</span></div>
+        </div>
+        <p class="gl-line">${impact.withN}일 vs ${impact.withoutN}일 비교 · 다음 날 아침 체중 변화 평균</p>
+        ${more("comprehensive#comp-step-2")}
+      </section>`;
+  }
+
+  // Data line
+  const feedbackDays = timeline.filter((t) => Boolean(t.feedback)).length;
+  const warnings = Number(analysis.data_hygiene?.warning_count ?? 0);
+  const counts = [
+    domains.workout ? `운동 ${wo.total_clean_sessions ?? 0}회` : null,
+    domains.meal ? `식단 ${meal.overall?.meal_count ?? 0}끼` : null,
+    domains.weight ? `체중 ${weight.count ?? 0}일` : null,
+    feedbackDays ? `피드백 ${feedbackDays}일` : null,
+  ].filter(Boolean);
+
+  return `
+    <div class="gl">
+      <section class="gl-card gl-wide gl-verdict" aria-label="이번 달 한 줄 결론">
+        ${aiLine(ai?.headline) ? '<span class="gl-src">AI 해석</span>' : ""}
+        <p class="gl-headline">${esc(aiLine(ai?.headline) ?? verdictLine(w, diet, impact))}</p>
+        <p class="gl-sub num">${[
+          ma7 != null ? `체중 ${fmt(ma7)}kg` : null,
+          w.perWeek != null ? `운동 주 ${fmt(w.perWeek)}회` : null,
+          diet.score != null ? `식단 ${fmt(diet.score, 2)}점` : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")}</p>
+      </section>
+      <div class="gl-tiles">${weightTile}${workoutTile}${dietTile}</div>
+      ${impactCard}
+      ${commitmentsCard(review)}
+      ${picksCard(review, input.adoptBusy)}
+      <p class="gl-data num">${counts.join(" · ")}${
+        warnings ? ` · <button type="button" class="link-btn" data-detail-jump="comprehensive#comp-data">데이터 확인 ${warnings}건 보기</button>` : ""
+      }</p>
+    </div>`;
+}
