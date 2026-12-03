@@ -1,0 +1,30 @@
+name: Auto-close external Pull Requests
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  close-pr:
+    if: github.event.pull_request.user.login != github.repository_owner
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment and close PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body: "안녕하세요! 이 저장소는 Fit&Meal 사용자가 개인 PC에 받아 활용하는 배포용 저장소로, 별도의 외부 Pull Request는 받지 않고 있습니다. 개인 포크(Fork) 또는 로컬 환경에서 자유롭게 수정해 사용해 주세요."
+            });
+            await github.rest.pulls.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+              state: "closed"
+            });
