@@ -878,7 +878,7 @@ function renderSidebar(): string {
     <aside id="wb-sidebar" class="wb-sidebar">
       <div class="wb-brand">
         <img src="${logoMarkUrl}" alt="" width="22" height="22" class="brand-logo" aria-hidden="true" />
-        <span class="brand-title">Fit&amp;Meal Workbench</span>
+        <span class="brand-title">Fit&amp;Meal Coach</span>
         ${toggleBtn}
       </div>
       <nav class="wb-nav" aria-label="${tr("워크벤치 메뉴", "Workbench menu")}">
