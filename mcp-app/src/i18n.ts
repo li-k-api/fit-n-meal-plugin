@@ -49,6 +49,31 @@ export function intlLocale(): string {
   return locale === "ko" ? "ko-KR" : "en-US";
 }
 
+const TRAILING_PARENS_RE = /(?:\s*(?:\([^)]*\)|\[[^\]]*\]))+$/;
+const TRAILING_PUNCT_RE = /[\s.,!?;:'"”’)\]}>~·…]+$/;
+
+/**
+ * Appends a Korean particle (이/가, 은/는, 을/를) based on the last meaningful character.
+ * Strips trailing parentheticals, quotes, and punctuation; handles Hangul syllables and ASCII
+ * digits, and falls back to `이(가)` / `은(는)` / `을(를)` for English or other characters.
+ */
+export function josa(word: string, pair: "이가" | "은는" | "을를"): string {
+  const trimmed = word.trim();
+  if (!trimmed) return word;
+  const withoutParens = trimmed.replace(TRAILING_PARENS_RE, "").trim();
+  const core = (withoutParens || trimmed).replace(TRAILING_PUNCT_RE, "");
+  if (!core) return `${word}${pair[0]}(${pair[1]})`;
+  const last = core[core.length - 1];
+  const code = last.charCodeAt(0) - 0xac00;
+  if (code >= 0 && code <= 11171) {
+    return `${word}${code % 28 !== 0 ? pair[0] : pair[1]}`;
+  }
+  if (last >= "0" && last <= "9") {
+    return `${word}${"013678".includes(last) ? pair[0] : pair[1]}`;
+  }
+  return `${word}${pair[0]}(${pair[1]})`;
+}
+
 type Names = Record<string, { ko: string; en: string }>;
 
 const BODY_PART: Names = {

@@ -3394,9 +3394,135 @@ summary:focus-visible {
 
 .insight-markdown {
   margin-top: 8px;
-  white-space: pre-wrap;
   font-size: 0.84rem;
+  line-height: 1.6;
   color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.insight-markdown > :first-child {
+  margin-top: 0;
+}
+
+.insight-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.insight-markdown h4,
+.insight-markdown h5,
+.insight-markdown h6 {
+  margin: 12px 0 6px;
+  color: var(--ink-primary);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.insight-markdown h4 {
+  font-size: 0.92rem;
+}
+
+.insight-markdown h5 {
+  font-size: 0.87rem;
+}
+
+.insight-markdown h6 {
+  font-size: 0.83rem;
+}
+
+.insight-markdown p {
+  margin: 6px 0;
+}
+
+.insight-markdown ul,
+.insight-markdown ol {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.insight-markdown li {
+  margin: 3px 0;
+}
+
+.insight-markdown strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.insight-markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.insight-markdown pre {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  overflow-x: auto;
+}
+
+.insight-markdown pre code {
+  padding: 0;
+  background: transparent;
+  white-space: pre;
+}
+
+.insight-markdown blockquote {
+  margin: 8px 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--accent-border);
+  color: var(--ink-muted);
+}
+
+.insight-markdown hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.insight-markdown a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.insight-markdown .md-table-wrap {
+  margin: 8px 0;
+}
+
+.insight-markdown .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.insight-markdown .md-table th,
+.insight-markdown .md-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rule-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.insight-markdown .md-table th {
+  color: var(--ink-primary);
+  font-weight: 600;
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+
+.insight-markdown .md-table .md-align-center {
+  text-align: center;
+}
+
+.insight-markdown .md-table .md-align-right {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 
 .ins-actions {
@@ -4307,7 +4433,7 @@ summary:focus-visible {
 
 .gl-nbar {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr) 30px 28px;
+  grid-template-columns: minmax(56px, auto) minmax(0, 1fr) 30px minmax(32px, auto);
   align-items: center;
   gap: 10px;
   font-size: 0.76rem;
@@ -4324,13 +4450,23 @@ summary:focus-visible {
   font-size: 0.7rem;
   font-weight: 700;
   color: var(--state-positive);
+  white-space: nowrap;
+  text-align: right;
+}
+
+.gl-nbar-state.is-good {
+  color: var(--state-positive);
+}
+
+.gl-nbar-state.is-fair {
+  color: var(--ink-muted);
 }
 
 .gl-nbar-state.is-warn {
   color: var(--state-attention);
 }
 
-/* 1–5 scale: shaded good side of 3.0, a tick at 3.0, and this month's value as a dot. */
+/* 1–5 scale: shaded good side of `spec.ref`, a tick at `spec.ref`, and this month's value as a dot. */
 .gl-nscale {
   position: relative;
   height: 4px;
@@ -4364,6 +4500,10 @@ summary:focus-visible {
   border-radius: 999px;
   background: var(--accent-fill);
   box-shadow: 0 0 0 2px var(--bg-surface);
+}
+
+.gl-nscale-dot.is-fair {
+  background: var(--rule-strong);
 }
 
 .gl-nscale-dot.is-warn {

@@ -4,7 +4,8 @@
  * comparison is solid) → commitments → coach picks → a small data line.
  * Every card names its matching 자세히 section (`data-detail-jump="<tab>#<section id>"`).
  */
-import { codeLabel, tr, unitText } from "./i18n";
+import { codeLabel, josa, tr, unitText } from "./i18n";
+import { evaluateAllNutrients, rankNutrientBottlenecks, type NutrientEvaluation } from "./nutrients";
 import { goalPrompt } from "./profileGoals";
 import { monthLabel, type MonthlyReview } from "./monthlyReview";
 
@@ -27,23 +28,6 @@ function aiLine(v: unknown): string | null {
   const t = v.trim();
   return t.length > 80 ? `${t.slice(0, 79)}…` : t;
 }
-
-/** A label that follows the current language (read through the getter). */
-function bi(ko: string, en: string): { readonly text: string } {
-  return {
-    get text() {
-      return tr(ko, en);
-    },
-  };
-}
-
-const NUTRIENTS: Array<{ key: string; name: { readonly text: string }; goodHigh: boolean }> = [
-  { key: "protein", name: bi("단백질", "Protein"), goodHigh: true },
-  { key: "fiber", name: bi("식이섬유", "Fiber"), goodHigh: true },
-  { key: "refined_carb", name: bi("정제탄수", "Refined carbs"), goodHigh: false },
-  { key: "fat", name: bi("유분·지방", "Fat"), goodHigh: false },
-  { key: "sodium", name: bi("나트륨", "Sodium"), goodHigh: false },
-];
 
 interface ImpactHabit {
   key: string;
@@ -98,13 +82,6 @@ function fmt(v: number | null, digits = 1): string {
 function signed(v: number, digits = 1, unit = ""): string {
   const s = fmt(v, digits);
   return `${v > 0 ? "+" : v < 0 ? "−" : ""}${s.replace("-", "")}${unit}`;
-}
-
-/** Josa 이/가 after a Korean word (falls back to 이/가 when the last letter isn't Hangul). */
-function iGa(word: string): string {
-  const code = word.charCodeAt(word.length - 1) - 0xac00;
-  if (code < 0 || code > 11171) return `${word}이(가)`;
-  return `${word}${code % 28 ? "이" : "가"}`;
 }
 
 function periodRange(period: string | undefined, timeline: Json[]): { start: Date; days: number } | null {
@@ -243,26 +220,27 @@ function weeklyBars(sessionDates: string[], range: { start: Date; days: number }
 }
 
 /**
- * Each nutrient on its 1–5 scale: the good side of 3.0 is shaded (above 3 for 식이섬유 · 단백질, below 3 for
- * 정제탄수 · 지방 · 나트륨), a tick marks 3.0, and a dot marks this month. The value and 부족 · 높음 · 양호 stay as
- * text, so the scale itself is decorative.
+ * Each nutrient on its 1–5 scale: the good side of `spec.ref` is shaded (above ref for protein/fiber,
+ * below ref for refined carbs/fat/sodium), a tick marks `spec.ref`, and a dot marks this month.
+ * The status badge uses the unified evaluation from nutrients.ts.
  */
-function nutrientBars(items: Array<{ label: string; value: number; bad: boolean; goodHigh: boolean }>): string {
+function nutrientBars(items: NutrientEvaluation[]): string {
   const pos = (v: number) => ((Math.max(1, Math.min(5, v)) - 1) / 4) * 100;
   return `<div class="gl-nbars">${items
-    .map((it) => {
-      const state = it.bad ? (it.goodHigh ? tr("부족", "Low") : tr("높음", "High")) : tr("양호", "OK");
-      const zone = it.goodHigh ? `left:50%;right:0` : `left:0;right:50%`;
+    .map((ev) => {
+      const refPct = pos(ev.spec.ref).toFixed(1);
+      const zone = ev.spec.goodHigh ? `left:${refPct}%;right:0` : `left:0;right:${(100 - Number(refPct)).toFixed(1)}%`;
+      const toneCls = ev.tone === "warn" ? " is-warn" : ev.tone === "good" ? " is-good" : " is-fair";
       return `
       <div class="gl-nbar">
-        <span class="gl-nbar-label">${esc(it.label)}</span>
+        <span class="gl-nbar-label">${esc(ev.spec.label)}</span>
         <span class="gl-nscale" aria-hidden="true">
           <span class="gl-nscale-zone" style="${zone}"></span>
-          <span class="gl-nscale-mid"></span>
-          <span class="gl-nscale-dot${it.bad ? " is-warn" : ""}" style="left:${pos(it.value).toFixed(1)}%"></span>
+          <span class="gl-nscale-mid" style="left:${refPct}%"></span>
+          <span class="gl-nscale-dot${toneCls}" style="left:${pos(ev.value ?? 1).toFixed(1)}%"></span>
         </span>
-        <span class="num gl-nbar-value">${fmt(it.value)}</span>
-        <span class="gl-nbar-state${it.bad ? " is-warn" : ""}">${state}</span>
+        <span class="num gl-nbar-value">${fmt(ev.value)}</span>
+        <span class="gl-nbar-state${toneCls}">${esc(ev.badge)}</span>
       </div>`;
     })
     .join("")}</div>`;
@@ -293,12 +271,12 @@ function workoutFacts(wo: Json, profile: Json | undefined): WorkoutFacts {
     const lowest = (pool.length ? pool : parts).sort((a, b) => a.share - b.share)[0];
     if (lowFocus)
       line = tr(
-        `중점 부위 ${iGa(lowFocus.name)} 전체 세트의 ${fmt(lowFocus.share, 0)}%로 적어요`,
+        `중점 부위 ${josa(lowFocus.name, "이가")} 전체 세트의 ${fmt(lowFocus.share, 0)}%로 적어요`,
         `Focus area ${lowFocus.name} gets only ${fmt(lowFocus.share, 0)}% of all sets`,
       );
     else if (lowest)
       line = tr(
-        `${iGa(lowest.name)} 전체 세트의 ${fmt(lowest.share, 0)}%로 가장 적어요`,
+        `${josa(lowest.name, "이가")} 전체 세트의 ${fmt(lowest.share, 0)}%로 가장 적어요`,
         `${lowest.name} gets the fewest sets: ${fmt(lowest.share, 0)}% of all`,
       );
   }
@@ -307,22 +285,20 @@ function workoutFacts(wo: Json, profile: Json | undefined): WorkoutFacts {
 
 function dietFacts(meal: Json): {
   score: number | null;
-  worst: { label: string; value: number; goodHigh: boolean } | null;
-  bars: Array<{ label: string; value: number; bad: boolean; goodHigh: boolean }>;
+  worst: NutrientEvaluation | null;
+  bars: NutrientEvaluation[];
 } {
   const nut = (meal.overall?.nutrients ?? {}) as Json;
-  const rows = NUTRIENTS.map((d) => ({ key: d.key, label: d.name.text, goodHigh: d.goodHigh, value: n(nut[d.key]) }))
-    .filter((r): r is typeof r & { value: number } => r.value != null)
-    .map((r) => ({ ...r, badness: r.goodHigh ? 3 - r.value : r.value - 3 }));
-  const bad = rows.filter((r) => r.badness > 0).sort((a, b) => b.badness - a.badness);
-  const shown = bad.slice(0, 2);
-  const protein = rows.find((r) => r.key === "protein");
-  if (protein && !shown.includes(protein)) shown.unshift(protein);
-  for (const r of rows) if (shown.length < 3 && !shown.includes(r)) shown.push(r);
+  const present = evaluateAllNutrients(nut).filter((ev) => ev.value != null);
+  const bad = rankNutrientBottlenecks(nut);
+  const shown: NutrientEvaluation[] = bad.slice(0, 2);
+  const protein = present.find((r) => r.key === "protein");
+  if (protein && !shown.some((r) => r.key === "protein")) shown.unshift(protein);
+  for (const r of present) if (shown.length < 3 && !shown.some((s) => s.key === r.key)) shown.push(r);
   return {
     score: n(meal.overall?.avg_score),
-    worst: bad[0] ? { label: bad[0].label, value: bad[0].value, goodHigh: bad[0].goodHigh } : null,
-    bars: shown.slice(0, 3).map((r) => ({ label: r.label, value: r.value, bad: r.badness > 0, goodHigh: r.goodHigh })),
+    worst: bad[0] ?? null,
+    bars: shown.slice(0, 3),
   };
 }
 
@@ -368,7 +344,7 @@ function verdictLineEn(w: WorkoutFacts, diet: ReturnType<typeof dietFacts>, impa
   const second = impact
     ? `${impact.habit.label.toLowerCase()} moved your weight`
     : diet.worst
-      ? `${diet.worst.label.toLowerCase()} was the weak spot in your diet`
+      ? `${diet.worst.spec.label.toLowerCase()} was the weak spot in your diet`
       : diet.score != null
         ? "your diet stayed balanced"
         : "";
@@ -381,9 +357,9 @@ function verdictLineKo(w: WorkoutFacts, diet: ReturnType<typeof dietFacts>, impa
   const first =
     w.met === true ? "운동은 목표대로 했고" : w.met === false ? "운동은 목표보다 적었고" : w.perWeek != null ? `운동은 주 ${fmt(w.perWeek)}회 했고` : "";
   const second = impact
-    ? `${iGa(impact.habit.label)} 체중을 흔들었어요`
+    ? `${josa(impact.habit.label, "이가")} 체중을 흔들었어요`
     : diet.worst
-      ? `식단은 ${iGa(diet.worst.label)} 가장 아쉬워요`
+      ? `식단은 ${josa(diet.worst.spec.label, "이가")} 가장 아쉬워요`
       : diet.score != null
         ? "식단도 고르게 유지했어요"
         : "";
@@ -534,11 +510,12 @@ export function renderGlanceView(input: GlanceInput): string {
 
   // Diet tile
   const dietLine = diet.worst
-    ? tr(
-        `${iGa(diet.worst.label)} ${fmt(diet.worst.value)}${diet.worst.goodHigh ? "로 가장 부족해요" : "로 가장 높아요"}`,
-        `${diet.worst.label} at ${fmt(diet.worst.value)} is ${diet.worst.goodHigh ? "the lowest" : "the highest"}`,
-      )
-    : tr("5대 지표가 고르게 3점 안팎이에요", "All five indicators sit around 3");
+    ? diet.worst.status === "low"
+      ? tr(`${josa(diet.worst.spec.label, "이가")} ${fmt(diet.worst.value)}로 가장 부족해요`, `${diet.worst.spec.label} at ${fmt(diet.worst.value)} is low`)
+      : diet.worst.status === "high"
+        ? tr(`${josa(diet.worst.spec.label, "이가")} ${fmt(diet.worst.value)}로 가장 높아요`, `${diet.worst.spec.label} at ${fmt(diet.worst.value)} is high`)
+        : tr(`${josa(diet.worst.spec.label, "이가")} ${fmt(diet.worst.value)}로 주의가 필요해요`, `${diet.worst.spec.label} at ${fmt(diet.worst.value)} needs watching`)
+    : tr("5대 지표가 모두 양호·보통 범위예요", "All five indicators are in the good or fair range");
   const dietTile = domains.meal
     ? `
       <section class="gl-card" aria-label="${tr("식단", "Diet")}">

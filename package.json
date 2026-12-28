@@ -8,7 +8,7 @@
     "build:app": "vite build --config mcp-app/vite.config.ts",
     "build:server": "esbuild mcp-server/src/server.ts --bundle --platform=node --format=esm --packages=external --outfile=mcp-server/dist/server.mjs",
     "build": "npm run build:app && npm run build:server",
-    "test:mcp": "node mcp-server/test-smoke.mjs && node mcp-server/test-history.mjs"
+    "test:mcp": "node mcp-server/test-smoke.mjs && node mcp-server/test-history.mjs && node mcp-server/test-unit.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",

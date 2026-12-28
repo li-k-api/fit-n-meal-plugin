@@ -118,6 +118,7 @@ try {
   assert.ok(content.text.includes("fitnmeal_update_commitment"), "commitment actions bundled");
   assert.ok(content.text.includes("Gemini Flash"), "Gemini Flash segmented option bundled");
   assert.ok(content.text.includes("Gemini Pro"), "Gemini Pro segmented option bundled");
+  assert.ok(content.text.includes("영문 코드"), "Korean briefing prompt includes category-code rule");
   assert.ok(!content.text.includes("드래그 영역 열기"), "collapsed dropzone toggle removed");
   const htmlBytes = Buffer.byteLength(content.text, "utf-8");
   assert.ok(htmlBytes < 565 * 1024, `HTML should be under 565 KiB (got ${htmlBytes} bytes)`);

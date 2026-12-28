@@ -3,7 +3,8 @@
  * three-part explanation (무엇을 봤나 · 왜 중요한가 · 다음에 할 것) written by the rules below from the
  * analysis and the profile. Charts and their controls stay in main.ts / charts/.
  */
-import { codeLabel, getLocale, localizedTable as pairs, tr } from "./i18n";
+import { codeLabel, getLocale, intlLocale, josa, localizedTable as pairs, tr } from "./i18n";
+import { evaluateAllNutrients, rankNutrientBottlenecks, type NutrientKey } from "./nutrients";
 
 type Json = Record<string, any>;
 
@@ -17,42 +18,13 @@ const PART_ORDER = ["back", "chest", "legs", "arms", "shoulder", "core", "other"
 const MEAL_TYPE_ORDER = ["breakfast", "lunch", "dinner", "snack", "late_night"];
 type Pair = [ko: string, en: string];
 
-const NUTRIENT_DEFS: Array<{ key: string; label: Pair; goodHigh: boolean; next: Pair }> = [
-  {
-    key: "protein",
-    label: ["단백질", "Protein"],
-    goodHigh: true,
-    next: ["아침이나 간식에 계란 · 두부 · 우유 같은 단백질 식품을 하나 넣어 보세요.", "Add one protein food such as eggs, tofu or milk to breakfast or a snack."],
-  },
-  {
-    key: "fiber",
-    label: ["식이섬유", "Fiber"],
-    goodHigh: true,
-    next: ["하루 한 끼에 채소 반찬이나 과일 하나를 더해 보세요.", "Add a vegetable side or a piece of fruit to one meal a day."],
-  },
-  {
-    key: "refined_carb",
-    label: ["정제탄수", "Refined carbs"],
-    goodHigh: false,
-    next: ["빵 · 과자 · 면 중 하루 한 번을 밥이나 고구마로 바꿔 보세요.", "Once a day, swap bread, snacks or noodles for rice or sweet potato."],
-  },
-  {
-    key: "fat",
-    label: ["유분·지방", "Fat"],
-    goodHigh: false,
-    next: ["튀김 · 가공식품을 주 1~2회만 줄여 보세요.", "Cut fried and processed food by just 1–2 times a week."],
-  },
-  {
-    key: "sodium",
-    label: ["나트륨", "Sodium"],
-    goodHigh: false,
-    next: ["국물은 건더기 위주로 먹고, 라면은 주 1회 이하로 줄여 보세요.", "Eat the solids rather than the broth in soups, and keep instant noodles to once a week."],
-  },
-];
-/** NUTRIENT_DEFS in the current language. */
-function nutrients(): Array<{ key: string; label: string; goodHigh: boolean; next: string }> {
-  return NUTRIENT_DEFS.map((d) => ({ key: d.key, label: tr(...d.label), goodHigh: d.goodHigh, next: tr(...d.next) }));
-}
+const NUTRIENT_NEXT: Record<NutrientKey, Pair> = {
+  protein: ["아침이나 간식에 계란 · 두부 · 우유 같은 단백질 식품을 하나 넣어 보세요.", "Add one protein food such as eggs, tofu or milk to breakfast or a snack."],
+  fiber: ["하루 한 끼에 채소 반찬이나 과일 하나를 더해 보세요.", "Add a vegetable side or a piece of fruit to one meal a day."],
+  refined_carb: ["빵 · 과자 · 면 중 하루 한 번을 밥이나 고구마로 바꿔 보세요.", "Once a day, swap bread, snacks or noodles for rice or sweet potato."],
+  fat: ["튀김 · 가공식품을 주 1~2회만 줄여 보세요.", "Cut fried and processed food by just 1–2 times a week."],
+  sodium: ["국물은 건더기 위주로 먹고, 라면은 주 1회 이하로 줄여 보세요.", "Eat the solids rather than the broth in soups, and keep instant noodles to once a week."],
+};
 const TRIGGER_LABELS = pairs({
   refined_carb_flour: ["정제탄수·밀가루", "Refined carbs & flour"],
   dairy: ["유제품", "Dairy"],
@@ -106,13 +78,6 @@ function hourLabel(h: number | null): string {
   const mm = Math.round((h - hh) * 60);
   if (getLocale() === "en") return `${hh}:${String(mm).padStart(2, "0")}`;
   return mm ? `${hh}시 ${mm}분` : `${hh}시`;
-}
-
-/** 이/가, 은/는, 을/를 after a Korean word. */
-function josa(word: string, pair: "이가" | "은는" | "을를"): string {
-  const code = word.charCodeAt(word.length - 1) - 0xac00;
-  const batchim = code >= 0 && code <= 11171 ? code % 28 !== 0 : false;
-  return `${word}${batchim ? pair[0] : pair[1]}`;
 }
 
 /** Profile focus areas; they use the same codes as the analysis's body parts. */
@@ -392,14 +357,14 @@ export function explainFatigue(wo: Json): Explain | null {
   let why: string;
   let next: string;
   if (tiredN && tv != null && fv != null && tv > fv * 1.2) {
-    const tvText = Math.round(tv).toLocaleString("en-US");
+    const tvText = Math.round(tv).toLocaleString(intlLocale());
     const pct = Math.round((tv / fv - 1) * 100);
     why = tr(
       `'지침'으로 끝난 날은 평균 볼륨이 ${tvText}kg으로 개운한 날보다 ${pct}% 많았어요. 피로는 운동량에서 왔을 가능성이 커요.`,
       `Sessions that ended 'tired' averaged ${tvText} kg of volume, ${pct}% more than refreshed ones. The fatigue most likely came from the workload.`,
     );
     // Same figure as the coach conclusion (insightsEngine: 85% of the tired-session volume, at least 10,000kg).
-    const cap = Math.round(Math.max(tv * 0.85, 10000)).toLocaleString("en-US");
+    const cap = Math.round(Math.max(tv * 0.85, 10000)).toLocaleString(intlLocale());
     next = tr(
       `한 세션 볼륨을 ${cap}kg 근처로 맞추고, 무거운 날 다음 날은 가볍게 가 보세요.`,
       `Keep a session's volume around ${cap} kg, and go light the day after a heavy one.`,
@@ -427,18 +392,13 @@ export function explainFatigue(wo: Json): Explain | null {
 export function explainNutrients(meal: Json): Explain | null {
   const overall = meal.overall ?? {};
   const nut = (overall.nutrients ?? {}) as Json;
-  const rows = nutrients()
-    .map((d) => ({ ...d, value: n(nut[d.key]) }))
-    .filter((r): r is ReturnType<typeof nutrients>[number] & { value: number } => r.value != null);
+  const rows = evaluateAllNutrients(nut).filter((ev) => ev.value != null);
   if (!rows.length) return null;
-  const what = `${rows.map((r) => `${r.label} ${fmt(r.value)}`).join(" · ")} ${tr(
+  const what = `${rows.map((r) => `${r.spec.label} ${fmt(r.value)}`).join(" · ")} ${tr(
     `(${overall.days ?? 0}일, ${overall.meal_count ?? 0}끼, 5점 만점).`,
     `(${overall.days ?? 0} days, ${overall.meal_count ?? 0} meals, out of 5).`,
   )}`;
-  const ranked = rows
-    .map((r) => ({ ...r, badness: r.goodHigh ? 3 - r.value : r.value - 3 }))
-    .filter((r) => r.badness > 0)
-    .sort((a, b) => b.badness - a.badness);
+  const ranked = rankNutrientBottlenecks(nut);
   const wvw = meal.weekday_vs_weekend ?? {};
   const wd = n(wvw.weekday?.avg_score);
   const we = n(wvw.weekend?.avg_score);
@@ -449,18 +409,35 @@ export function explainNutrients(meal: Json): Explain | null {
   if (!ranked.length) {
     return {
       what,
-      why: tr(`5대 지표가 고르게 3점 안팎이에요.${weekend}`, `All five indicators sit around 3.${weekend}`),
+      why: tr(`5대 지표가 모두 양호·보통 범위예요.${weekend}`, `All five indicators are in the good or fair range.${weekend}`),
       next: tr("지금 균형을 유지하세요.", "Keep this balance."),
     };
   }
   const worst = ranked[0];
+  let why: string;
+  if (worst.status === "low") {
+    const bound = fmt(worst.spec.warnBelow, 1);
+    why = tr(
+      `${josa(worst.spec.label, "이가")} ${fmt(worst.value)}로 부족 기준 ${bound}보다 낮아 가장 시급해요.${weekend}`,
+      `${worst.spec.label} at ${fmt(worst.value)} is below the ${bound} low threshold, the biggest gap.${weekend}`,
+    );
+  } else if (worst.status === "high") {
+    const bound = fmt(worst.spec.highMin, 1);
+    why = tr(
+      `${josa(worst.spec.label, "이가")} ${fmt(worst.value)}로 높음 기준 ${bound} 이상이라 가장 줄일 만해요.${weekend}`,
+      `${worst.spec.label} at ${fmt(worst.value)} is at or above the ${bound} high threshold, the one most worth cutting.${weekend}`,
+    );
+  } else {
+    const bound = fmt(worst.spec.cautionMin, 1);
+    why = tr(
+      `${josa(worst.spec.label, "이가")} ${fmt(worst.value)}로 주의 기준 ${bound} 이상이에요.${weekend}`,
+      `${worst.spec.label} at ${fmt(worst.value)} is at or above the ${bound} caution threshold.${weekend}`,
+    );
+  }
   return {
     what,
-    why: tr(
-      `${josa(worst.label, "이가")} ${fmt(worst.value)}로 ${worst.goodHigh ? "기준 3.0보다 낮아 가장 부족해요" : "기준 3.0보다 높아 가장 줄일 만해요"}.${weekend}`,
-      `${worst.label} at ${fmt(worst.value)} is ${worst.goodHigh ? "below the 3.0 reference, the biggest gap" : "above the 3.0 reference, the one most worth cutting"}.${weekend}`,
-    ),
-    next: worst.next,
+    why,
+    next: tr(...NUTRIENT_NEXT[worst.key]),
   };
 }
 

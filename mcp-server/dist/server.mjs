@@ -16,6 +16,84 @@ import {
 } from "@modelcontextprotocol/ext-apps/server";
 import { z as z2 } from "zod";
 
+// mcp-server/src/compact.ts
+var DEFAULT_MAX_BYTES = 65e4;
+var MAX_TIMELINE_DAYS = 45;
+function byteLen(obj) {
+  return Buffer.byteLength(JSON.stringify(obj), "utf-8");
+}
+function sliceByDates(container, key, keepDates, maxFallback) {
+  const arr = container[key];
+  if (!Array.isArray(arr)) return;
+  if (keepDates.size > 0) {
+    container[key] = arr.filter(
+      (item) => typeof item?.date === "string" && keepDates.has(item.date)
+    );
+  } else if (arr.length > maxFallback) {
+    container[key] = arr.slice(-maxFallback);
+  }
+}
+function compactAnalysisForUi(analysis, maxBytes = DEFAULT_MAX_BYTES) {
+  if (byteLen(analysis) < maxBytes) {
+    return analysis;
+  }
+  const cloned = { ...analysis };
+  delete cloned.steps;
+  if (cloned.workout && typeof cloned.workout === "object") {
+    const wo = { ...cloned.workout };
+    delete wo.all_exercises;
+    delete wo.top_exercises;
+    cloned.workout = wo;
+  }
+  if (cloned.meal && typeof cloned.meal === "object") {
+    const ml = { ...cloned.meal };
+    if (Array.isArray(ml.meal_events)) {
+      ml.meal_events = ml.meal_events.map((ev) => ({
+        ...ev,
+        food: typeof ev.food === "string" && ev.food.length > 60 ? `${ev.food.slice(0, 57)}...` : ev.food
+      }));
+    }
+    cloned.meal = ml;
+  }
+  if (byteLen(cloned) < maxBytes) {
+    return cloned;
+  }
+  let keepDates = /* @__PURE__ */ new Set();
+  if (Array.isArray(cloned.timeline) && cloned.timeline.length > MAX_TIMELINE_DAYS) {
+    const sliced = cloned.timeline.slice(-MAX_TIMELINE_DAYS);
+    cloned.timeline = sliced;
+    keepDates = new Set(
+      sliced.map((t3) => t3.date).filter((d) => typeof d === "string")
+    );
+  }
+  if (cloned.meal && typeof cloned.meal === "object") {
+    const ml = { ...cloned.meal };
+    sliceByDates(ml, "meal_events", keepDates, MAX_TIMELINE_DAYS);
+    cloned.meal = ml;
+  }
+  if (cloned.workout && typeof cloned.workout === "object") {
+    const wo = { ...cloned.workout };
+    sliceByDates(wo, "sessions_detail", keepDates, MAX_TIMELINE_DAYS);
+    cloned.workout = wo;
+  }
+  if (cloned.weight && typeof cloned.weight === "object") {
+    const wt = { ...cloned.weight };
+    sliceByDates(wt, "series", keepDates, MAX_TIMELINE_DAYS);
+    cloned.weight = wt;
+  }
+  if (cloned.activity && typeof cloned.activity === "object") {
+    const act = { ...cloned.activity };
+    sliceByDates(act, "series", keepDates, MAX_TIMELINE_DAYS);
+    cloned.activity = act;
+  }
+  if (cloned.sleep && typeof cloned.sleep === "object") {
+    const slp = { ...cloned.sleep };
+    sliceByDates(slp, "series", keepDates, MAX_TIMELINE_DAYS);
+    cloned.sleep = slp;
+  }
+  return cloned;
+}
+
 // mcp-server/src/profile.ts
 import { isScalar, parseDocument, stringify, visit, YAMLParseError } from "yaml";
 import { z } from "zod";
@@ -1234,46 +1312,6 @@ function reviewLine(review) {
   }
   if (c.upcoming?.length) parts.push(t2(`\uB2E4\uC74C \uB2EC \uC9C4\uD589 \uC911 \uC57D\uC18D ${c.upcoming.length}\uAC1C`, `${c.upcoming.length} commitment(s) in progress for next month`));
   return parts.join(" / ");
-}
-function compactAnalysisForUi(analysis) {
-  const serialized = JSON.stringify(analysis);
-  if (Buffer.byteLength(serialized, "utf-8") < 65e4) {
-    return analysis;
-  }
-  const cloned = { ...analysis };
-  if (cloned.workout && typeof cloned.workout === "object") {
-    const wo = { ...cloned.workout };
-    delete wo.all_exercises;
-    cloned.workout = wo;
-  }
-  if (cloned.meal && typeof cloned.meal === "object") {
-    const ml = { ...cloned.meal };
-    if (Array.isArray(ml.meal_events)) {
-      ml.meal_events = ml.meal_events.map((ev) => ({
-        ...ev,
-        food: typeof ev.food === "string" && ev.food.length > 60 ? `${ev.food.slice(0, 57)}...` : ev.food
-      }));
-    }
-    cloned.meal = ml;
-  }
-  if (Buffer.byteLength(JSON.stringify(cloned), "utf-8") < 65e4) {
-    return cloned;
-  }
-  if (Array.isArray(cloned.timeline) && cloned.timeline.length > 45) {
-    cloned.timeline = cloned.timeline.slice(-45);
-    const keepDates = new Set(
-      cloned.timeline.map((t3) => t3.date).filter((d) => typeof d === "string")
-    );
-    if (cloned.meal && typeof cloned.meal === "object") {
-      const ml = cloned.meal;
-      if (Array.isArray(ml.meal_events)) {
-        ml.meal_events = ml.meal_events.filter(
-          (ev) => typeof ev.date === "string" && keepDates.has(ev.date)
-        );
-      }
-    }
-  }
-  return cloned;
 }
 var appHtmlCache = null;
 async function readAppHtml(pluginRoot) {

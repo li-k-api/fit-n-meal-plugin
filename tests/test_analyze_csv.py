@@ -284,6 +284,90 @@ class AnalyzeCsvTest(unittest.TestCase):
         self.assertEqual(inline_out["daily_metrics"]["summary"]["stress"]["avg"], 2.5)
         self.assertTrue(inline_out["profile_applied"]["used"])
 
+    def test_weight_same_date_multiple_measurements_and_sliding_window(self) -> None:
+        from datetime import date, timedelta
+        import statistics
+        from scripts.analyze_csv import analyze_weights
+
+        # Same-date averaging keeps timeline, delta_kg, ma7_kg, and correlations aligned.
+        multi_csv = SAMPLE_CSV.replace(
+            """[체중]
+날짜,체중(kg)
+2026-11-01,69.0
+2026-11-02,68.8
+2026-11-03,69.5""",
+            """[체중]
+날짜,체중(kg)
+2026-11-01,69.0
+2026-11-02,68.4
+2026-11-02,69.2
+2026-11-03,69.4
+2026-11-03,69.6
+2026-11-03,0""",
+        )
+        p = Path(self.tmp_dir.name) / "multi_weight.csv"
+        p.write_text(multi_csv, encoding="utf-8")
+        res = analyze_csv(p)
+        wt = res["weight"]
+        self.assertEqual(wt["count"], 3)
+        self.assertEqual(len(wt["series"]), 3)
+        self.assertAlmostEqual(wt["series"][1]["weight_kg"], 68.8)
+        self.assertAlmostEqual(wt["series"][1]["delta_kg"], -0.2)
+        self.assertAlmostEqual(wt["series"][2]["weight_kg"], 69.5)
+        self.assertAlmostEqual(wt["series"][2]["delta_kg"], 0.7)
+        self.assertAlmostEqual(wt["latest_ma7_kg"], 69.1)
+        day2 = next(t for t in res["timeline"] if t["date"] == "2026-11-02")
+        self.assertEqual(day2["weight"], wt["series"][1])
+        self.assertAlmostEqual(
+            res["correlations"]["next_day_weight_impact"]["late_night"]["with_avg_delta_kg"],
+            0.7,
+        )
+
+        # Sliding-window boundary check: inclusive 6-day cutoff and >6-day gap reset.
+        gap_res = analyze_weights([
+            {"date": "2026-11-01", "weight_kg": 70.0},
+            {"date": "2026-11-07", "weight_kg": 77.0},  # 6 days later: 11-01 is still in window
+            {"date": "2026-11-08", "weight_kg": 71.0},  # 7 days after 11-01: 11-01 drops out
+            {"date": "2026-11-20", "weight_kg": 68.0},  # gap > 6 days: resets to self
+        ])
+        self.assertAlmostEqual(gap_res["series"][1]["ma7_kg"], 73.5)
+        self.assertAlmostEqual(gap_res["series"][2]["ma7_kg"], 74.0)
+        self.assertAlmostEqual(gap_res["series"][3]["ma7_kg"], 68.0)
+
+        # 120-day equivalence check against an exact rational brute-force reference.
+        from fractions import Fraction
+        start = date(2026, 1, 1)
+        raw_entries = [
+            {"date": (start + timedelta(days=i)).isoformat(), "weight_kg": round(70.0 + (i % 7) * 0.13 + (i * 0.01), 2)}
+            for i in range(120)
+            if i % 11 != 5
+        ]
+        fast = analyze_weights(raw_entries)["series"]
+        parsed = [date.fromisoformat(e["date"]) for e in raw_entries]
+        for idx, row in enumerate(fast):
+            cur_d = parsed[idx]
+            ref_vals = [Fraction(str(raw_entries[j]["weight_kg"])) for j, d_j in enumerate(parsed) if cur_d - timedelta(days=6) <= d_j <= cur_d]
+            self.assertEqual(row["ma7_kg"], float(round(sum(ref_vals) / len(ref_vals), 2)))
+
+    def test_duplicate_keys_removed_with_compat_preserved(self) -> None:
+        ext_csv = SAMPLE_CSV + """
+[일일활동]
+날짜,걸음수,활동칼로리(kcal)
+2026-11-02,8400,250
+"""
+        p = Path(self.tmp_dir.name) / "dedup.csv"
+        p.write_text(ext_csv, encoding="utf-8")
+        res = analyze_csv(p)
+        self.assertNotIn("steps", res)
+        self.assertNotIn("top_exercises", res["workout"])
+        self.assertIn("all_exercises", res["workout"])
+        self.assertIn("activity", res)
+        self.assertTrue(res["available_domains"]["steps"])
+        for entry in res["timeline"]:
+            self.assertNotIn("steps", entry)
+        day2 = next(t for t in res["timeline"] if t["date"] == "2026-11-02")
+        self.assertEqual(day2["activity"]["steps"], 8400)
+
 
 if __name__ == "__main__":
     unittest.main()

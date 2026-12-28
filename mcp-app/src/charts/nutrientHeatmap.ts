@@ -1,4 +1,5 @@
 import { codeLabel, tr } from "../i18n";
+import { NUTRIENT_SPECS, evaluateNutrient, type NutrientSpec } from "../nutrients";
 import { esc, fmtNum, tooltipAttr } from "./shared";
 
 export interface MealSubsetAgg {
@@ -12,65 +13,25 @@ export interface MealSubsetAgg {
 
 const TYPE_ORDER = ["breakfast", "lunch", "dinner", "snack", "late_night", "unknown"];
 
-interface NutrientCol {
-  key: "protein" | "fiber" | "refined_carb" | "fat" | "sodium";
-  label: string;
-  goodHigh: boolean;
-}
-
-const NUTRIENT_COLS: NutrientCol[] = [
-  {
-    key: "protein",
-    get label() {
-      return tr("단백질", "Protein");
-    },
-    goodHigh: true,
-  },
-  {
-    key: "fiber",
-    get label() {
-      return tr("식이섬유", "Fiber");
-    },
-    goodHigh: true,
-  },
-  {
-    key: "refined_carb",
-    get label() {
-      return tr("정제탄수", "Refined carbs");
-    },
-    goodHigh: false,
-  },
-  {
-    key: "fat",
-    get label() {
-      return tr("지방", "Fat");
-    },
-    goodHigh: false,
-  },
-  {
-    key: "sodium",
-    get label() {
-      return tr("나트륨", "Sodium");
-    },
-    goodHigh: false,
-  },
-];
-
-function classifyHeatCell(col: NutrientCol, val: number | null | undefined): { cls: string; badge: string } {
-  if (val == null) return { cls: "heat-neutral", badge: "" };
-  if (col.goodHigh) {
-    if (val >= 3.3) return { cls: "heat-good-2", badge: "" };
-    if (val >= 2.4) return { cls: "heat-good-1", badge: "" };
-    if (col.key === "fiber" && val < 2.0) return { cls: "heat-warn-2 is-flagged", badge: tr("부족", "Short") };
-    if (val < 1.8) return { cls: "heat-warn-1 is-flagged", badge: tr("낮음", "Low") };
-    return { cls: "heat-neutral", badge: "" };
+function classifyHeatCell(spec: NutrientSpec, val: number | null | undefined): { cls: string; badge: string } {
+  const ev = evaluateNutrient(spec.key, val);
+  switch (ev.status) {
+    case "missing":
+      return { cls: "heat-neutral", badge: "" };
+    case "good":
+      return { cls: spec.goodHigh ? "heat-good-2" : "heat-good-1", badge: "" };
+    case "fair": {
+      const numVal = ev.value as number;
+      if (spec.goodHigh && numVal >= spec.ref) return { cls: "heat-good-1", badge: "" };
+      if (!spec.goodHigh && numVal >= 2.8) return { cls: "heat-warn-1", badge: "" };
+      return { cls: "heat-neutral", badge: "" };
+    }
+    case "low":
+    case "caution":
+      return { cls: "heat-warn-2 is-flagged", badge: ev.badge };
+    case "high":
+      return { cls: "heat-warn-3 is-flagged", badge: ev.badge };
   }
-  // Lower is better (refined_carb, fat, sodium)
-  if (val >= 3.8) return { cls: "heat-warn-3 is-flagged", badge: tr("높음", "High") };
-  if (val >= 3.3) return { cls: "heat-warn-2 is-flagged", badge: tr("주의", "Caution") };
-  if (val >= 2.8) return { cls: "heat-warn-1", badge: "" };
-  if (val <= 1.8) return { cls: "heat-good-1", badge: "" };
-  return { cls: "heat-neutral", badge: "" };
 }
 
 export function renderNutrientHeatmap(
@@ -102,15 +63,18 @@ export function renderNutrientHeatmap(
       const score = agg.avg_score;
       const scoreCls = score != null && score >= 3.3 ? "heat-good-1" : score != null && score < 2.6 ? "heat-warn-2" : "heat-neutral";
 
-      const nutCells = NUTRIENT_COLS.map((col) => {
-        const val = nuts[col.key];
-        const { cls, badge } = classifyHeatCell(col, val);
-        const tipTitle = `${rowLabel} · ${col.label}`;
+      const nutCells = NUTRIENT_SPECS.map((spec) => {
+        const val = nuts[spec.key];
+        const { cls, badge } = classifyHeatCell(spec, val);
+        const tipTitle = `${rowLabel} · ${spec.label}`;
         const tipLines = [
           tr(`평균 ${fmtNum(val, 2)} / 5.0 (${agg.meal_count}끼 기준)`, `Average ${fmtNum(val, 2)} / 5.0 (${agg.meal_count} meals)`),
-          col.goodHigh
-            ? tr("높을수록 양호 (식이섬유 < 2.0 부족)", "Higher is better (fiber < 2.0 is short)")
-            : tr("낮을수록 양호 (>= 3.3 주의/높음)", "Lower is better (3.3+ is caution/high)"),
+          spec.goodHigh
+            ? tr(`높을수록 양호 (< ${spec.warnBelow} 부족)`, `Higher is better (< ${spec.warnBelow} is low)`)
+            : tr(
+                `낮을수록 양호 (≥ ${spec.cautionMin} 주의 · ≥ ${spec.highMin} 높음)`,
+                `Lower is better (${spec.cautionMin}+ caution · ${spec.highMin}+ high)`,
+              ),
         ];
         return `
           <td class="heat-cell ${cls}" ${tooltipAttr(tipTitle, tipLines)}>
@@ -148,7 +112,7 @@ export function renderNutrientHeatmap(
           <tr>
             <th scope="col">${axis === "type" ? tr("식사종류", "Meal") : tr("식사방식", "Source")}</th>
             <th scope="col" class="num">${tr("점수 ↑", "Score ↑")}</th>
-            ${NUTRIENT_COLS.map((c) => `<th scope="col" class="num">${esc(c.label)} ${c.goodHigh ? "↑" : "↓"}</th>`).join("")}
+            ${NUTRIENT_SPECS.map((s) => `<th scope="col" class="num">${esc(s.shortLabel)} ${s.goodHigh ? "↑" : "↓"}</th>`).join("")}
           </tr>
         </thead>
         <tbody>

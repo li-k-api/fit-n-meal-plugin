@@ -1,3 +1,5 @@
+import { intlLocale, localizedTable } from "../i18n";
+
 export function esc(value: unknown): string {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -14,7 +16,7 @@ export function fmtNum(val: number | null | undefined, digits = 1): string {
 
 export function fmtInt(val: number | null | undefined): string {
   if (val == null || Number.isNaN(Number(val))) return "-";
-  return Math.round(Number(val)).toLocaleString("ko-KR");
+  return Math.round(Number(val)).toLocaleString(intlLocale());
 }
 
 export function fmtSigned(val: number | null | undefined, digits = 2, unit = ""): string {
@@ -31,8 +33,6 @@ export function fmtHour(hourFloat: number | null | undefined): string {
   const mm = totalMin % 60;
   return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
 }
-
-import { localizedTable } from "../i18n";
 
 export { BODY_PART_ORDER } from "../i18n";
 

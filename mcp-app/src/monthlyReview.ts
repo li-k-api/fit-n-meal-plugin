@@ -5,7 +5,7 @@
  * The data is `payload.review`, computed by scripts/monthly_review.py on every payload (never cached).
  */
 import { icons } from "./icons";
-import { getLocale, tr, unitCode, unitText } from "./i18n";
+import { getLocale, intlLocale, tr, unitCode, unitText } from "./i18n";
 import { goalPrompt } from "./profileGoals";
 
 export type Grade = "achieved" | "partial" | "missed" | "insufficient_data";
@@ -164,7 +164,9 @@ function dayLabel(iso: string | null | undefined): string {
 function num(v: number | null | undefined, digits = 2): string {
   if (v == null || !Number.isFinite(v)) return "-";
   const fixed = Number(v.toFixed(digits));
-  return Math.abs(fixed) >= 1000 ? Math.round(fixed).toLocaleString("ko-KR") : String(fixed);
+  return Math.abs(fixed) >= 1000
+    ? fixed.toLocaleString(intlLocale(), { maximumFractionDigits: digits })
+    : String(fixed);
 }
 
 /** Value with its unit (a review unit code, or the Korean text older commitments saved), as people

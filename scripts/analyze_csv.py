@@ -694,7 +694,6 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
         "sessions_detail": sorted(sessions_detail, key=lambda s: s["date"]),
         "weekly_body_part_matrix": weekly_body_part_matrix,
         "exercise_series": exercise_series,
-        "top_exercises": dict(list(exercises_out.items())[:15]),
         "all_exercises": exercises_out,
     }
     return summary, warnings, by_date
@@ -844,30 +843,47 @@ def analyze_meals(meal_records: list[ds.Meal]) -> tuple[dict[str, Any], list[dic
 
 
 def analyze_weights(entries: list[ds.WeightEntry]) -> dict[str, Any]:
-    points: list[dict[str, Any]] = []
+    by_date: dict[str, list[float]] = defaultdict(list)
     for entry in entries:
         dt = entry["date"]
         w = entry["weight_kg"]
-        if dt and w is not None:
-            points.append({"date": dt, "weight_kg": round(w, 2)})
+        if not dt or w is None or w <= 0:
+            continue
+        try:
+            iso = date.fromisoformat(dt.strip()[:10]).isoformat()
+        except ValueError:
+            continue
+        by_date[iso].append(w)
 
-    points.sort(key=lambda x: x["date"])
-    if not points:
+    if not by_date:
         return {"count": 0, "series": []}
 
-    # 7-day rolling average by calendar window + measurement-to-measurement delta
-    parsed_dates = [datetime.strptime(p["date"], "%Y-%m-%d").date() for p in points]
+    # Collapse same-date multiple measurements to a single daily average so series,
+    # delta_kg, ma7_kg, timeline, and correlations stay 1-to-1 consistent.
+    points: list[dict[str, Any]] = [
+        {"date": iso, "weight_kg": round(statistics.mean(by_date[iso]), 2)}
+        for iso in sorted(by_date.keys())
+    ]
+
+    # O(N) sliding window in exact integer hundredths to avoid floating-point drift.
+    parsed_dates = [date.fromisoformat(p["date"]) for p in points]
+    scaled = [round(p["weight_kg"] * 100) for p in points]
+    left = 0
+    window_sum_100 = 0
     for idx, p in enumerate(points):
         cur_d = parsed_dates[idx]
-        window_vals = [
-            points[j]["weight_kg"]
-            for j, d_j in enumerate(parsed_dates)
-            if cur_d - timedelta(days=6) <= d_j <= cur_d
-        ]
-        p["ma7_kg"] = round(statistics.mean(window_vals), 2)
-        p["delta_kg"] = round(p["weight_kg"] - points[idx - 1]["weight_kg"], 2) if idx > 0 else None
+        window_sum_100 += scaled[idx]
+        cutoff = cur_d - timedelta(days=6)
+        while parsed_dates[left] < cutoff:
+            window_sum_100 -= scaled[left]
+            left += 1
+        window_len = idx - left + 1
+        q, r = divmod(window_sum_100, window_len)
+        if r * 2 > window_len or (r * 2 == window_len and q % 2 == 1):
+            q += 1
+        p["ma7_kg"] = q / 100
+        p["delta_kg"] = (scaled[idx] - scaled[idx - 1]) / 100 if idx > 0 else None
 
-    weights_only = [p["weight_kg"] for p in points]
     min_pt = min(points, key=lambda x: x["weight_kg"])
     max_pt = max(points, key=lambda x: x["weight_kg"])
 
@@ -1108,7 +1124,6 @@ def build_cross_timeline(
                 if act_pt
                 else None
             ),
-            "steps": {"count": act_pt["steps"]} if act_pt else None,
             "sleep": (
                 {
                     "hours": slp_pt["hours"],
@@ -1386,7 +1401,6 @@ def analyze_dataset(
         "meal": meal_summary,
         "weight": weight_summary,
         "activity": activity_summary,
-        "steps": activity_summary,
         "sleep": sleep_summary,
         "timeline": timeline,
         "correlations": correlations,
@@ -1497,12 +1511,20 @@ def render_html_dashboard(analysis: dict[str, Any]) -> str:
         )
 
     low, high = i18n.tr("html.status_low"), i18n.tr("html.status_high")
+    def _nut_status(key: str, *, good_high: bool, warn_below: float | None = None) -> str | None:
+        val = nutrients.get(key)
+        if val is None:
+            return None
+        if good_high:
+            return low if warn_below is not None and val < warn_below else None
+        return high if val >= 3.3 else None
+
     nut_defs = [
-        ("protein", None),
-        ("fiber", low if (nutrients.get("fiber") or 0.0) < 2.0 else None),
-        ("refined_carb", high if (nutrients.get("refined_carb") or 0.0) >= 3.3 else None),
-        ("fat", None),
-        ("sodium", high if (nutrients.get("sodium") or 0.0) >= 3.3 else None),
+        ("protein", _nut_status("protein", good_high=True, warn_below=2.3)),
+        ("fiber", _nut_status("fiber", good_high=True, warn_below=2.0)),
+        ("refined_carb", _nut_status("refined_carb", good_high=False)),
+        ("fat", _nut_status("fat", good_high=False)),
+        ("sodium", _nut_status("sodium", good_high=False)),
     ]
     nut_rows = []
     for key, status in nut_defs:

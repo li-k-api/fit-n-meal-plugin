@@ -14,6 +14,7 @@ import {
   registerAppTool,
 } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
+import { compactAnalysisForUi } from "./compact.js";
 import {
   parseProfileMarkdown,
   setProfileLanguage,
@@ -1303,50 +1304,6 @@ function reviewLine(review: JsonObject | null | undefined): string {
   }
   if (c.upcoming?.length) parts.push(t(`다음 달 진행 중 약속 ${c.upcoming.length}개`, `${c.upcoming.length} commitment(s) in progress for next month`));
   return parts.join(" / ");
-}
-
-function compactAnalysisForUi(analysis: Record<string, unknown>): Record<string, unknown> {
-  // Keep structuredContent safely below the 1 MiB MCP App trajectory limit
-  const serialized = JSON.stringify(analysis);
-  if (Buffer.byteLength(serialized, "utf-8") < 650_000) {
-    return analysis;
-  }
-  const cloned = { ...analysis };
-  if (cloned.workout && typeof cloned.workout === "object") {
-    const wo = { ...(cloned.workout as Record<string, unknown>) };
-    delete wo.all_exercises;
-    cloned.workout = wo;
-  }
-  if (cloned.meal && typeof cloned.meal === "object") {
-    const ml = { ...(cloned.meal as Record<string, unknown>) };
-    if (Array.isArray(ml.meal_events)) {
-      ml.meal_events = ml.meal_events.map((ev: Record<string, unknown>) => ({
-        ...ev,
-        food: typeof ev.food === "string" && ev.food.length > 60 ? `${ev.food.slice(0, 57)}...` : ev.food,
-      }));
-    }
-    cloned.meal = ml;
-  }
-  if (Buffer.byteLength(JSON.stringify(cloned), "utf-8") < 650_000) {
-    return cloned;
-  }
-  if (Array.isArray(cloned.timeline) && cloned.timeline.length > 45) {
-    cloned.timeline = cloned.timeline.slice(-45);
-    const keepDates = new Set(
-      (cloned.timeline as Array<Record<string, unknown>>)
-        .map((t) => t.date)
-        .filter((d): d is string => typeof d === "string"),
-    );
-    if (cloned.meal && typeof cloned.meal === "object") {
-      const ml = cloned.meal as Record<string, unknown>;
-      if (Array.isArray(ml.meal_events)) {
-        ml.meal_events = ml.meal_events.filter(
-          (ev: Record<string, unknown>) => typeof ev.date === "string" && keepDates.has(ev.date),
-        );
-      }
-    }
-  }
-  return cloned;
 }
 
 let appHtmlCache: { target: string; mtimeNs: bigint; size: bigint; text: string } | null = null;

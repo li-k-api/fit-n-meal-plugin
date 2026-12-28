@@ -1,74 +1,23 @@
 import { codeLabel, tr } from "../i18n";
+import { NUTRIENT_SPECS, evaluateNutrient, type NutrientSpec } from "../nutrients";
 import { esc, fmtHour, fmtNum, TRIGGER_LABELS, tooltipAttr } from "./shared";
 import { goalTag } from "../profileGoals";
-
-type Pair = [ko: string, en: string];
-
-interface NutrientDef {
-  key: NutrientSpec["key"];
-  label: Pair;
-  goodHigh: boolean;
-  targetLinePct: number;
-  targetHint: Pair;
-}
-
-/** A nutrient spec in the current language. */
-function spec(d: NutrientDef): NutrientSpec {
-  return { key: d.key, label: tr(...d.label), goodHigh: d.goodHigh, targetLinePct: d.targetLinePct, targetHint: tr(...d.targetHint) };
-}
-
-interface NutrientSpec {
-  key: "protein" | "fiber" | "refined_carb" | "fat" | "sodium";
-  label: string;
-  goodHigh: boolean;
-  targetLinePct: number;
-  targetHint: string;
-}
-
-const GOOD_HIGH_SPECS: NutrientDef[] = [
-  { key: "protein", label: ["단백질", "Protein"], goodHigh: true, targetLinePct: 60, targetHint: ["목표 3.0+", "target 3.0+"] },
-  { key: "fiber", label: ["식이섬유", "Fiber"], goodHigh: true, targetLinePct: 50, targetHint: ["권장 2.5+", "recommended 2.5+"] },
-];
-
-const KEEP_LOW_SPECS: NutrientDef[] = [
-  { key: "refined_carb", label: ["정제탄수", "Refined carbs"], goodHigh: false, targetLinePct: 66, targetHint: ["주의 3.3↑", "caution 3.3+"] },
-  { key: "fat", label: ["유분·지방", "Fat"], goodHigh: false, targetLinePct: 66, targetHint: ["주의 3.3↑", "caution 3.3+"] },
-  { key: "sodium", label: ["나트륨", "Sodium"], goodHigh: false, targetLinePct: 66, targetHint: ["주의 3.3↑", "caution 3.3+"] },
-];
-
-function classifyNutrientStatus(
-  spec: NutrientSpec,
-  val: number | null | undefined,
-): { badge: string; toneClass: string } {
-  const good = tr("양호", "Good");
-  const fair = tr("보통", "Fair");
-  if (val == null) return { badge: tr("미기록", "Not recorded"), toneClass: "" };
-  if (spec.goodHigh) {
-    if (val >= 3.3) return { badge: good, toneClass: "is-positive" };
-    if (spec.key === "fiber" && val < 2.0) return { badge: tr("부족", "Low"), toneClass: "is-attention" };
-    if (spec.key === "protein" && val < 2.3) return { badge: tr("부족", "Low"), toneClass: "is-attention" };
-    return { badge: fair, toneClass: "" };
-  }
-  if (val >= 3.8) return { badge: tr("높음", "High"), toneClass: "is-attention" };
-  if (val >= 3.3) return { badge: tr("주의", "Caution"), toneClass: "is-attention" };
-  if (val <= 2.2) return { badge: good, toneClass: "is-positive" };
-  return { badge: fair, toneClass: "" };
-}
 
 function renderNutrientGroup(
   title: string,
   dirHint: string,
-  defs: NutrientDef[],
+  specs: readonly NutrientSpec[],
   nutrients: Record<string, number | null>,
   goalKeys: Set<string>,
 ): string {
-  const rows = defs
-    .map(spec)
+  const rows = specs
     .map((spec) => {
       const val = nutrients[spec.key];
       const pct = val != null ? Math.min(Math.max((val / 5) * 100, 0), 100) : 0;
-      const { badge, toneClass } = classifyNutrientStatus(spec, val);
-      const fillClass = toneClass === "is-attention" ? "meter-fill is-attention" : toneClass === "is-positive" ? "meter-fill is-positive" : "meter-fill";
+      const ev = evaluateNutrient(spec.key, val);
+      const toneClass = ev.tone === "warn" ? "is-attention" : ev.tone === "good" ? "is-positive" : "";
+      const fillClass = toneClass ? `meter-fill ${toneClass}` : "meter-fill";
+      const badge = ev.badge;
       const tipLines = [
         `${tr("전체 평균", "Overall average")}: ${fmtNum(val, 2)} / 5.0 (${badge})`,
         spec.goodHigh
@@ -114,8 +63,8 @@ export function renderDietBalanceOverview(meal: Record<string, any>, goalKeys: S
 
   const leftHtml = `
     <div class="diet-balance-pane">
-      ${renderNutrientGroup(tr("채워야 할 영양소", "Eat more of"), tr("↑ 높을수록 좋음 (5점 만점)", "↑ higher is better (out of 5)"), GOOD_HIGH_SPECS, nuts, goalKeys)}
-      ${renderNutrientGroup(tr("줄여야 할 영양소", "Cut back on"), tr("↓ 낮을수록 좋음 (5점 만점)", "↓ lower is better (out of 5)"), KEEP_LOW_SPECS, nuts, goalKeys)}
+      ${renderNutrientGroup(tr("채워야 할 영양소", "Eat more of"), tr("↑ 높을수록 좋음 (5점 만점)", "↑ higher is better (out of 5)"), NUTRIENT_SPECS.filter((s) => s.goodHigh), nuts, goalKeys)}
+      ${renderNutrientGroup(tr("줄여야 할 영양소", "Cut back on"), tr("↓ 낮을수록 좋음 (5점 만점)", "↓ lower is better (out of 5)"), NUTRIENT_SPECS.filter((s) => !s.goodHigh), nuts, goalKeys)}
     </div>
   `;
 

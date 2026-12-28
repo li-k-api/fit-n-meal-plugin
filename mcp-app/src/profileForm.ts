@@ -390,41 +390,59 @@ export function importFromMemos(draft: ProfileDraft): string[] {
   const pick = (pairs: Array<[RegExp, string]>) => pairs.filter(([re]) => re.test(text)).map(([, v]) => v);
 
   text = sec("body");
-  const height = /(1\d{2}|2[0-4]\d)\s*cm/.exec(text);
+  const height = /(1\d{2}|2[0-4]\d)\s*cm\b/i.exec(text);
   if (height) fill("body.height_cm", Number(height[1]));
-  const goal = /린\s*매스업|린매스/.test(text)
+  // Check lean_gain before bulk/cut so phrases like "rather than cutting hard, I want a lean gain" win.
+  const goal = /린\s*매스업|린매스|\blean[\s-]?(?:gain|bulk|mass)\b/i.test(text)
     ? "lean_gain"
-    : /벌크업/.test(text)
+    : /벌크업|\bbulk(?:ing)?\b/i.test(text)
       ? "bulk"
-      : /감량|다이어트|컷팅/.test(text)
+      : /감량|다이어트|컷팅|\b(?:cut(?:ting)?|fat\s*loss|lose\s*weight|weight\s*loss)\b/i.test(text)
         ? "cut"
-        : undefined;
+        : /유지\s*목표|체중\s*유지|\b(?:weight\s+maintenance|maintain(?:ing)?\s+(?:current\s+|my\s+)?weight)\b/i.test(text)
+          ? "maintain"
+          : undefined;
   fill("body.goal", goal);
   fill(
     "body.focus",
     pick([
-      [/어깨(?!\s*관절)/, "shoulder"],
-      [/가슴/, "chest"],
-      [/등\s*(라인|프레임)|[·,/]\s*등|등\s*[·,/]/, "back"],
-      [/하체/, "legs"],
-      [/코어/, "core"],
+      [/어깨(?!\s*관절)|\bshoulders?\b(?!\s*joint)/i, "shoulder"],
+      [/가슴|\b(?:chest|pecs?)\b/i, "chest"],
+      [/등\s*(라인|프레임)|[·,/]\s*등|등\s*[·,/]|\b(?:upper\s+|solid\s+|strong\s+|wide\s+|broad\s+)?back\b(?!\s*(?:pain|injury|load|issue|to|up|down|off|out|into|from))|\blats?\b/i, "back"],
+      [/하체|\b(?:legs?|lower\s*body|quads?|glutes?)\b/i, "legs"],
+      [/팔\s*(?:라인|근육)|이두|삼두|\b(?:arms?|biceps?|triceps?)\b/i, "arms"],
+      [/코어|\b(?:core|abs)\b/i, "core"],
     ]),
   );
 
   text = sec("training");
-  const days = /주\s*([1-7])\s*회/.exec(text);
+  const days =
+    /주\s*([1-7])\s*회/.exec(text) ??
+    /\b([1-7])\s*(?:days?|times?|sessions?)\s*(?:\/|per|a)\s*(?:week|wk)\b/i.exec(text) ??
+    /\b([1-7])\s*x\s*(?:\/|per|a)?\s*(?:week|wk)\b/i.exec(text) ??
+    /\b([1-7])\s*\/\s*(?:week|wk)\b/i.exec(text);
   if (days) fill("training.days_per_week", Number(days[1]));
-  const session = /(\d{1,3})\s*[~∼\-–]\s*(\d{1,3})\s*분/.exec(text);
-  if (session && Number(session[1]) <= Number(session[2])) fill("training.session_min", [Number(session[1]), Number(session[2])]);
-  const split = /([2-5])\s*분할/.exec(text);
+  const session =
+    /(\d{1,3})\s*[~∼\-–]\s*(\d{1,3})\s*분/.exec(text) ??
+    /(\d{1,3})\s*(?:[~∼\-–]|to)\s*(\d{1,3})\s*(?:min(?:ute)?s?|m)\b/i.exec(text);
+  if (session) {
+    const lo = Number(session[1]);
+    const hi = Number(session[2]);
+    if (lo >= 5 && lo <= hi && hi <= 300) fill("training.session_min", [lo, hi]);
+  }
+  const split =
+    /([2-5])\s*분할/.exec(text) ??
+    /\b([2-5])[\s-]?(?:day|way)\s*split\b/i.exec(text);
   if (split) fill("training.split", Number(split[1]));
+  else if (/무분할|\bfull[\s-]?body\b/i.test(text)) fill("training.split", 1);
   fill(
     "training.equipment",
     pick([
-      [/머신/, "machine"],
-      [/케이블/, "cable"],
-      [/스미스/, "smith"],
-      [/프리\s*웨이트|덤벨|바벨/, "free_weight"],
+      [/머신|\bmachines?\b/i, "machine"],
+      [/케이블|\bcables?\b/i, "cable"],
+      [/스미스|\bsmith(?:\s+machine)?\b/i, "smith"],
+      [/프리\s*웨이트|덤벨|바벨|\b(?:free[\s-]?weights?|dumbbells?|barbells?)\b/i, "free_weight"],
+      [/맨몸|\bbody[\s-]?weight\b/i, "bodyweight"],
     ]),
   );
 
@@ -432,24 +450,45 @@ export function importFromMemos(draft: ProfileDraft): string[] {
   fill(
     "skin.areas",
     pick([
-      [/손(\s|피부|등|바닥|에|가락|\s*습진)/, "hand"],
-      [/얼굴/, "face"],
-      [/목\s*(부위|에|뒤)/, "neck"],
-      [/팔\s*접힘|팔\s*안쪽/, "inner_elbow"],
+      [/손(\s|피부|등|바닥|에|가락|\s*습진)|\bhands?\b/i, "hand"],
+      [/얼굴|\bface\b/i, "face"],
+      [/목\s*(부위|에|뒤)|\bneck\b/i, "neck"],
+      [/팔\s*접힘|팔\s*안쪽|\b(?:inner\s+elbows?|elbow\s+creases?)\b/i, "inner_elbow"],
+      [/다리\s*(부위|피부|에)|\blegs?\b/i, "legs"],
     ]),
   );
-  const type = /아토피/.test(text) ? (/습진/.test(text) ? "습진" : "아토피") : /습진/.test(text) ? "습진" : undefined;
+  const type = /아토피/.test(text)
+    ? /습진/.test(text) ? "습진" : "아토피"
+    : /습진/.test(text)
+      ? "습진"
+      : /\beczema\b/i.test(text)
+        ? "eczema"
+        : /\batopic\s+dermatitis\b/i.test(text)
+          ? "atopic dermatitis"
+          : /\bpsoriasis\b/i.test(text)
+            ? "psoriasis"
+            : /\bhives\b/i.test(text)
+              ? "hives"
+              : /\bacne\b/i.test(text)
+                ? "acne"
+                : undefined;
   fill("skin.type", type);
-  const status = /악화/.test(text) ? "flare" : /안정|양호|올라오지\s*않/.test(text) ? "stable" : undefined;
+  const status = /악화|(?<!if\s+it\s)(?<!when\s+it\s)\bflar(?:ing|ed|e[\s-]?up)\b|\bworsen(?:ing|ed)\b/i.test(text)
+    ? "flare"
+    : /안정|양호|올라오지\s*않|\b(?:stable|fine\s+lately|calm|clear|under\s+control|good\s+lately)\b/i.test(text)
+      ? "stable"
+      : undefined;
   fill("skin.status", status);
   fill(
     "condition.triggers",
     pick([
-      [/수면\s*부족/, "sleep_debt"],
-      [/스트레스/, "stress"],
-      [/늦잠/, "late_wakeup"],
-      [/음주|술자리/, "alcohol"],
-      [/야식/, "late_snack"],
+      [/수면\s*부족|\b(?:sleep\s+debt|lack\s+of\s+sleep|poor\s+sleep|short\s+on\s+sleep)\b/i, "sleep_debt"],
+      [/스트레스|\bstress(?:ed|ful)?\b/i, "stress"],
+      [/늦잠|\b(?:sleep(?:ing)?\s+in|oversleep(?:ing)?|late\s+wake[\s-]?up)\b/i, "late_wakeup"],
+      [/음주|술자리|\b(?:alcohol|drink(?:ing)?|beer|wine|soju)\b/i, "alcohol"],
+      [/야식|\blate[\s-]?night\s*(?:snack|eating|food|delivery|meal)?s?\b/i, "late_snack"],
+      [/유제품|\b(?:dairy|milk|cheese)\b/i, "dairy"],
+      [/밀가루|\b(?:flour|wheat|gluten)\b/i, "flour"],
     ]),
   );
 
@@ -457,18 +496,23 @@ export function importFromMemos(draft: ProfileDraft): string[] {
   fill(
     "diet.improve",
     pick([
-      [/식이\s*섬유/, "fiber"],
-      [/야식/, "late_snack"],
-      [/간식/, "snack_rhythm"],
+      [/식이\s*섬유|\bfiber\b/i, "fiber"],
+      [/야식|\blate[\s-]?night\s*(?:snack|eating|food|delivery|meal)?s?\b/i, "late_snack"],
+      [/간식|\bsnacks?\b/i, "snack_rhythm"],
+      [/단백질\s*(?:부족|늘|보충|채)|\b(?:more|increase|add|boost|low)\s+protein\b/i, "protein"],
+      [/나트륨|\b(?:sodium|salt(?:y)?)\b/i, "sodium"],
+      [/정제\s*탄수|\brefined\s+carbs?\b/i, "refined_carb"],
     ]),
   );
 
   text = sec("daily_log");
   const metrics: Metric[] = [];
   const presets = presetMetrics(p);
-  if (/피부\s*<?\s*1\s*-\s*5|피부\s*\d\s*\/\s*5/.test(text)) metrics.push(presets[0]);
-  if (/수면\s*<?(시간|\d)/.test(text)) metrics.push(presets[1]);
-  if (/스트레스\s*<?\s*(1\s*-\s*5|\d\s*\/\s*5)/.test(text)) metrics.push(presets[2]);
+  if (/피부\s*<?\s*1\s*-\s*5|피부\s*\d\s*\/\s*5|\bskin\s*<?\s*1\s*-\s*5|\bskin\s*\d\s*\/\s*5/i.test(text)) metrics.push(presets[0]);
+  if (/수면\s*<?(시간|\d)|\bsleep\s*<?\s*(?:hours?|\d+(?:\.\d+)?\s*h)/i.test(text)) metrics.push(presets[1]);
+  if (/스트레스\s*<?\s*(1\s*-\s*5|\d\s*\/\s*5)|\bstress\s*<?\s*(?:1\s*-\s*5|\d\s*\/\s*5)/i.test(text)) metrics.push(presets[2]);
+  if (/피로\s*<?\s*(1\s*-\s*5|\d\s*\/\s*5)|\bfatigue\s*<?\s*(?:1\s*-\s*5|\d\s*\/\s*5)/i.test(text)) metrics.push(presets[3]);
+  if (/음주\s*<?\s*(?:O\/X|[OX○×])|\balcohol\s*<?\s*(?:Y\/N|[YN])/i.test(text)) metrics.push(presets[4]);
   fill("daily_log.metrics", metrics);
 
   if (filled.length) draft.dirty = true;

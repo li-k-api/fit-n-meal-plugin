@@ -1,5 +1,6 @@
 import { TRIGGER_LABELS, fmtInt, fmtNum, fmtSigned } from "./charts/shared";
-import { codeLabel, tr } from "./i18n";
+import { codeLabel, josa, tr } from "./i18n";
+import { rankNutrientBottlenecks, rankNutrientsByWeakness } from "./nutrients";
 
 export interface ActionConclusion {
   priority: number;
@@ -31,23 +32,6 @@ const IMPACT_NAMES: Record<string, { readonly label: string; readonly withAction
   high_sodium: impactName(["고나트륨 식사(3.3점↑)", "Salty meals (3.3+)"], ["짠 음식을 먹은 날", "a day with salty food"]),
   high_refined_carb: impactName(["고정제탄수 식사(3.8점↑)", "Carb-heavy meals (3.8+)"], ["밀가루·당류를 많이 먹은 날", "a day heavy on flour and sugar"]),
   workout_day: impactName(["운동 수행 여부", "Workout or not"], ["운동을 한 날", "a workout day"]),
-};
-
-function nutrientName(name: Pair, goodHigh: boolean): { readonly name: string; goodHigh: boolean } {
-  return {
-    get name() {
-      return tr(...name);
-    },
-    goodHigh,
-  };
-}
-
-const NUTRIENT_LABELS: Record<string, { readonly name: string; goodHigh: boolean }> = {
-  protein: nutrientName(["단백질", "Protein"], true),
-  fiber: nutrientName(["식이섬유", "Fiber"], true),
-  refined_carb: nutrientName(["정제탄수", "Refined carbs"], false),
-  fat: nutrientName(["유분·지방", "Fat"], false),
-  sodium: nutrientName(["나트륨", "Sodium"], false),
 };
 
 function safeNum(v: unknown): number | null {
@@ -266,7 +250,7 @@ export function buildWorkoutStory(analysis: Record<string, any>): ViewStoryBundl
           tag: tr("루틴 공백 보강", "Fill the routine gap"),
           title: tr(`다음 주 루틴에 '${gapCandidate.bp}' 최소 1~2회 고정 배치하기`, `Schedule '${gapCandidate.bp}' at least 1–2 times next week`),
           reason: tr(
-            `${weeks.length}주 동안 '${gapCandidate.bp}'은 ${gapCandidate.activeWeeks}주(${gapCandidate.sets}세트, ${gapCandidate.share}%)만 수행되어 상·하체 대비 비중이 크게 낮습니다.`,
+            `${weeks.length}주 동안 ${josa(`'${gapCandidate.bp}'`, "은는")} ${gapCandidate.activeWeeks}주(${gapCandidate.sets}세트, ${gapCandidate.share}%)만 수행되어 상·하체 대비 비중이 크게 낮습니다.`,
             `Over ${weeks.length} weeks, '${gapCandidate.bp}' was trained in only ${gapCandidate.activeWeeks} (${gapCandidate.sets} sets, ${gapCandidate.share}%), far below other body parts.`,
           ),
           action: tr(
@@ -321,7 +305,7 @@ export function buildWorkoutStory(analysis: Record<string, any>): ViewStoryBundl
       ? {
           priority: 3,
           tag: tr("점진적 과부하", "Progressive overload"),
-          title: tr(`'${topGainer[0]}'은 다음 주 2.5~5kg 증량 또는 목표 횟수 +1~2회 도전`, `Next week, add 2.5–5 kg to '${topGainer[0]}' or go for 1–2 more reps`),
+          title: tr(`${josa(`'${topGainer[0]}'`, "은는")} 다음 주 2.5~5kg 증량 또는 목표 횟수 +1~2회 도전`, `Next week, add 2.5–5 kg to '${topGainer[0]}' or go for 1–2 more reps`),
           reason: tr(
             `추정 1회 최대중량이 ${fmtSigned(topGainer[1].trend_pct, 1, "%")} 상승해 근신경 적응이 확인되었습니다.`,
             `Estimated one-rep max is up ${fmtSigned(topGainer[1].trend_pct, 1, "%")}, a sign your body is adapting.`,
@@ -372,25 +356,7 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
   }
 
   const nuts = (overall.nutrients ?? {}) as Record<string, number | null>;
-  const bottlenecks: Array<{ key: string; name: string; val: number; kind: "low" | "high"; severity: number }> = [];
-  if (nuts.fiber != null && nuts.fiber < 2.2) {
-    bottlenecks.push({ key: "fiber", name: NUTRIENT_LABELS.fiber.name, val: nuts.fiber, kind: "low", severity: (2.5 - nuts.fiber) * 1.4 });
-  }
-  if (nuts.protein != null && nuts.protein < 2.5) {
-    bottlenecks.push({ key: "protein", name: NUTRIENT_LABELS.protein.name, val: nuts.protein, kind: "low", severity: 2.6 - nuts.protein });
-  }
-  if (nuts.refined_carb != null && nuts.refined_carb >= 3.2) {
-    bottlenecks.push({ key: "refined_carb", name: NUTRIENT_LABELS.refined_carb.name, val: nuts.refined_carb, kind: "high", severity: nuts.refined_carb - 2.6 });
-  }
-  if (nuts.sodium != null && nuts.sodium >= 3.2) {
-    bottlenecks.push({ key: "sodium", name: NUTRIENT_LABELS.sodium.name, val: nuts.sodium, kind: "high", severity: nuts.sodium - 2.6 });
-  }
-  if (nuts.fat != null && nuts.fat >= 3.2) {
-    bottlenecks.push({ key: "fat", name: "유분·지방", val: nuts.fat, kind: "high", severity: nuts.fat - 2.6 });
-  }
-  bottlenecks.sort((a, b) => b.severity - a.severity);
-
-  const primaryBn = bottlenecks[0];
+  const primaryBn = rankNutrientBottlenecks(nuts)[0];
   const wk = meal.weekday_vs_weekend?.weekday ?? {};
   const we = meal.weekday_vs_weekend?.weekend ?? {};
   const wkScore = safeNum(wk.avg_score);
@@ -404,17 +370,7 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
   const worstType = [...typeEntries].sort((a, b) => Number(a[1].avg_score) - Number(b[1].avg_score))[0];
   const bestType = [...typeEntries].sort((a, b) => Number(b[1].avg_score) - Number(a[1].avg_score))[0];
 
-  const worstTypeWeakNut = worstType
-    ? Object.entries(NUTRIENT_LABELS)
-        .map(([k, meta]) => {
-          const val = safeNum(worstType[1].nutrients?.[k]);
-          if (val == null) return null;
-          const badness = meta.goodHigh ? 3.0 - val : val - 2.5;
-          return { name: meta.name, val, kind: meta.goodHigh ? "부족" : "높음", badness };
-        })
-        .filter((x): x is NonNullable<typeof x> => Boolean(x))
-        .sort((a, b) => b.badness - a.badness)[0]
-    : null;
+  const worstTypeWeakNut = worstType ? rankNutrientsByWeakness(worstType[1].nutrients)[0] ?? null : null;
 
   const peakHour = Object.entries((meal.snack_latenight_hours ?? {}) as Record<string, number>).sort(
     (a, b) => b[1] - a[1],
@@ -432,13 +388,13 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
               ? tr("하루 1끼만 채소·해조류·방울토마토 반찬 추가하기", "Add a vegetable, seaweed or cherry-tomato side to one meal a day")
               : primaryBn.key === "refined_carb"
                 ? tr("과자·빵류 간식을 견과류·그릭요거트·삶은계란으로 주 3회 교체", "Swap chips and pastry snacks for nuts, Greek yogurt or boiled eggs 3 times a week")
-                : tr(`${primaryBn.name}(${fmtNum(primaryBn.val, 2)}점) 개선부터 우선 착수`, `Start with ${primaryBn.name.toLowerCase()} (${fmtNum(primaryBn.val, 2)})`),
+                : tr(`${primaryBn.spec.label}(${fmtNum(primaryBn.value, 2)}점) 개선부터 우선 착수`, `Start with ${primaryBn.spec.label.toLowerCase()} (${fmtNum(primaryBn.value, 2)})`),
           reason: tr(
-            `5대 지표 중 ${primaryBn.name}(${fmtNum(primaryBn.val, 2)}점)이 권장 기준에서 가장 크게 벗어나 있습니다.`,
-            `Of the five indicators, ${primaryBn.name.toLowerCase()} (${fmtNum(primaryBn.val, 2)}) is furthest from the recommended level.`,
+            `5대 지표 중 ${josa(`${primaryBn.spec.label}(${fmtNum(primaryBn.value, 2)}점)`, "이가")} 권장 기준에서 가장 크게 벗어나 있습니다.`,
+            `Of the five indicators, ${primaryBn.spec.label.toLowerCase()} (${fmtNum(primaryBn.value, 2)}) is furthest from the recommended level.`,
           ),
           action:
-            primaryBn.kind === "low"
+            primaryBn.spec.goodHigh
               ? tr(
                   "거창한 샐러드 식단 대신 기존 집밥·편의식에 채소/단백질 1가지만 얹는 최소 노력 전략이 효과적입니다.",
                   "Rather than an ambitious salad plan, add just one vegetable or protein to the meals you already eat.",
@@ -464,7 +420,7 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
             `Focus on '${worstType[0]}', the lowest-scoring meal (${fmtNum(worstType[1].avg_score, 2)})${peakHour ? ` · around ${peakHour[0]}` : ""}`,
           ),
           reason: tr(
-            `본식(${bestType ? `${bestType[0]} ${fmtNum(bestType[1].avg_score, 2)}점` : "양호"})은 준수하지만 '${worstType[0]}'이 전체 평균을 끌어내리고 있습니다.`,
+            `본식(${bestType ? `${bestType[0]} ${fmtNum(bestType[1].avg_score, 2)}점` : "양호"})은 준수하지만 ${josa(`'${worstType[0]}'`, "이가")} 전체 평균을 끌어내리고 있습니다.`,
             `Main meals hold up (${bestType ? `${bestType[0]} ${fmtNum(bestType[1].avg_score, 2)}` : "good"}), but '${worstType[0]}' pulls the overall average down.`,
           ),
           action:
@@ -474,8 +430,8 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
                   "Stock a high-protein, low-sugar snack you can grab at your afternoon or late-night peak.",
                 )
               : tr(
-                  `${worstType[0]} 메뉴 선택 시 ${worstTypeWeakNut?.name ?? "영양 균형"}만 한 단계 보완해 보세요.`,
-                  `When choosing ${worstType[0].toLowerCase()}, improve just ${worstTypeWeakNut?.name.toLowerCase() ?? "the balance"} by one step.`,
+                  `${worstType[0]} 메뉴 선택 시 ${worstTypeWeakNut?.spec.label ?? "영양 균형"}만 한 단계 보완해 보세요.`,
+                  `When choosing ${worstType[0].toLowerCase()}, improve just ${worstTypeWeakNut?.spec.label.toLowerCase() ?? "the balance"} by one step.`,
                 ),
         }
       : {

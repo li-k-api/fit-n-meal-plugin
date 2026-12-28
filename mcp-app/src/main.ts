@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/ext-apps";
 import { icons } from "./icons";
 import { codeLabel, getLocale, resolveLocale, setLocale, tr, type LanguagePref, type Locale } from "./i18n";
+import { renderMarkdown } from "./markdown";
 import {
   addDaysIso,
   ALL_BODY_PARTS,
@@ -1936,7 +1937,7 @@ function renderInsightsTab(): string {
             expanded
               ? `<div class="ins-more" id="ins-more-${esc(ins.id)}">
                   ${highlights.length ? `<ul class="highlight-list">${highlights.map((h) => `<li>${highlightHtml(h)}</li>`).join("")}</ul>` : ""}
-                  ${ins.markdown ? `<div class="insight-markdown">${esc(ins.markdown)}</div>` : ""}
+                  ${ins.markdown ? `<div class="insight-markdown">${renderMarkdown(ins.markdown)}</div>` : ""}
                 </div>`
               : ""
           }
@@ -2434,12 +2435,14 @@ function buildBriefingPrompt(dataset: DatasetMeta): string {
     `     · comprehensive.explain: timeline(한 달 체중 흐름), weightImpact(다음 날 체중을 흔든 습관), condition(컨디션 메모 · 증상 전 음식, 피드백이 없으면 생략)`,
     `   - 각 탭의 conclusions: 우선순위 1~3개 { priority, tag, title, reason, action }.`,
     `3. 작성 규칙:`,
+    `   - 저장하는 모든 문장은 한국어로 작성하세요.`,
     `   - 분석 깊이 ${uiState.briefingEffort}에 맞춰 문장 밀도를 조율하되, 위 글자 수와 문장 수는 넘기지 마세요.`,
     `   - 비교한 날이 한쪽이라도 5일 미만이거나, 한 달에 3일 미만 나온 음식(예: 음주 2회)은 원인처럼 쓰지 마세요.`,
     `   - 이 플러그인은 운동 · 식단 코칭에 집중합니다. 수면은 평균 시간 정도만 언급하고 수면 개선을 조언하거나 기록을 권하지 마세요.`,
     `   - 피부 · 컨디션 내용은 의학적 진단이 아니라 기록에서 보이는 단서로 쓰세요.`,
     `   - 전문 용어(\`MA7\`, \`1RM\`, \`n=\`) 대신 쉬운 말(7일 평균, 추정 최대 무게, 15일 중)을 쓰세요.`,
     `   - 카드의 큰 숫자와 차트는 워크벤치가 직접 계산하므로, 문장 속 숫자는 컨텍스트 JSON 값과 같아야 합니다.`,
+    `   - JSON의 카테고리 값(\`late_night\`, \`tired\`, \`shoulder\` 등 영문 코드)은 그대로 쓰지 말고 자연스러운 한국어(야식, 지침, 어깨 등)로 풀어 쓰세요.`,
     `4. 저장 후 백그라운드 대화에는 2~3줄 완료 보고만 남기세요.`,
   ].join("\n");
 }
