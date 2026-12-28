@@ -99,6 +99,9 @@ try {
   const eps = openTool._meta?.["com.google.antigravity/ui"]?.entrypoints ?? [];
   assert.ok(eps.some((e) => e.type === "aux_pane"), "aux_pane entrypoint required");
   assert.ok(eps.some((e) => e.type === "global"), "global entrypoint required");
+  const insightIdsTool = toolsRes.tools.find((t) => t.name === "fitnmeal_get_insight_ids");
+  assert.ok(insightIdsTool, "fitnmeal_get_insight_ids must be registered");
+  assert.deepEqual(insightIdsTool._meta?.ui?.visibility, ["app"], "fitnmeal_get_insight_ids must be app-only");
 
   const resRead = await rpc("resources/read", { uri: "ui://fitnmeal/workbench.html" });
   const content = resRead.contents[0];
@@ -107,13 +110,17 @@ try {
   assert.ok(content.text.includes("한눈에 보기"), "glance view bundled");
   assert.ok(content.text.includes("자세히 보기") && content.text.includes("In detail"), "detail tabs bundled in both languages");
   assert.ok(content.text.includes("fitnmeal_set_language"), "language setting bundled");
+  assert.ok(content.text.includes("fitnmeal_get_insight_ids"), "lightweight insight polling bundled");
+  assert.ok(!content.text.includes("cfworker"), "unused cfworker validator tree-shaken");
+  assert.ok(!content.text.includes("urn:ietf:params:oauth"), "unused OAuth schema tree-shaken");
   assert.ok(content.text.includes("data-ov-mode"), "overview toggle bundled");
   assert.ok(content.text.includes("이달의 약속"), "monthly review view bundled");
   assert.ok(content.text.includes("fitnmeal_update_commitment"), "commitment actions bundled");
   assert.ok(content.text.includes("Gemini Flash"), "Gemini Flash segmented option bundled");
   assert.ok(content.text.includes("Gemini Pro"), "Gemini Pro segmented option bundled");
   assert.ok(!content.text.includes("드래그 영역 열기"), "collapsed dropzone toggle removed");
-  assert.ok(Buffer.byteLength(content.text, "utf-8") < 10 * 1024 * 1024, "HTML under 10 MiB");
+  const htmlBytes = Buffer.byteLength(content.text, "utf-8");
+  assert.ok(htmlBytes < 565 * 1024, `HTML should be under 565 KiB (got ${htmlBytes} bytes)`);
 
   // Entrypoint call with empty {}
   const initialOpen = await rpc("tools/call", { name: "open_fitnmeal_workbench", arguments: {} });
@@ -187,6 +194,19 @@ try {
   assert.ok(!sidebarRes.isError);
   assert.equal(sidebarRes.structuredContent.sidebar, "rail");
   assert.equal(sidebarRes.structuredContent.briefingModel, "pro", "saving sidebar keeps other prefs");
+
+  // Concurrent state mutations must serialize without losing any update.
+  const [cTheme, cMode, cLang] = await Promise.all([
+    rpc("tools/call", { name: "fitnmeal_save_prefs", arguments: { theme: "dark" } }),
+    rpc("tools/call", { name: "fitnmeal_save_prefs", arguments: { overviewMode: "detail" } }),
+    rpc("tools/call", { name: "fitnmeal_set_language", arguments: { language: "ko" } }),
+  ]);
+  assert.ok(!cTheme.isError && !cMode.isError && !cLang.isError);
+  const afterConcurrent = (await rpc("tools/call", { name: "open_fitnmeal_workbench", arguments: {} })).structuredContent;
+  assert.equal(afterConcurrent.theme, "dark", "concurrent theme update persisted");
+  assert.equal(afterConcurrent.overviewMode, "detail", "concurrent overviewMode update persisted");
+  assert.equal(afterConcurrent.language, "ko", "concurrent language update persisted");
+  await rpc("tools/call", { name: "fitnmeal_save_prefs", arguments: { theme: "system", overviewMode: "glance" } });
 
   // Language: the UI's locale resolves "auto"; an explicit setting wins; the payload is re-analyzed.
   const enRes = await rpc("tools/call", { name: "fitnmeal_set_language", arguments: { language: "auto", uiLocale: "en-US" } });
@@ -264,6 +284,12 @@ try {
     arguments: { datasetId: dsId, comprehensive: mockStory("AI 종합 결론"), workout: mockStory("AI 운동 결론"), diet: mockStory("AI 식단 결론") },
   });
 
+  // Lightweight insight-ID polling check before and after save
+  const idsBefore = await rpc("tools/call", { name: "fitnmeal_get_insight_ids", arguments: {} });
+  assert.ok(!idsBefore.isError);
+  assert.deepEqual(idsBefore.structuredContent.insightIds, []);
+  assert.equal(idsBefore.structuredContent.latestId, null);
+
   // Save insight & verify persistence
   const saveRes = await rpc("tools/call", {
     name: "fitnmeal_save_insight",
@@ -278,11 +304,17 @@ try {
   });
   assert.ok(!saveRes.isError);
 
+  const idsAfter = await rpc("tools/call", { name: "fitnmeal_get_insight_ids", arguments: {} });
+  assert.ok(!idsAfter.isError);
+  assert.equal(idsAfter.structuredContent.insightIds.length, 1);
+
   const reopened = await rpc("tools/call", {
     name: "open_fitnmeal_workbench",
     arguments: { tab: "insights" },
   });
   assert.equal(reopened.structuredContent.insights.length, 1);
+  assert.equal(idsAfter.structuredContent.latestId, reopened.structuredContent.insights[0].id);
+  assert.deepEqual(idsAfter.structuredContent.insightIds, [reopened.structuredContent.insights[0].id]);
   assert.equal(reopened.structuredContent.insights[0].title, "샘플 트레이닝 진단");
   assert.equal(reopened.structuredContent.briefingModel, "pro");
   assert.equal(reopened.structuredContent.briefingEffort, "high");

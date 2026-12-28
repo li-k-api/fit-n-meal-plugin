@@ -1,12 +1,5 @@
-import { FLAG_LABELS, TRIGGER_LABELS, fmtHour, fmtInt, fmtNum, fmtSigned } from "./charts/shared";
+import { TRIGGER_LABELS, fmtInt, fmtNum, fmtSigned } from "./charts/shared";
 import { codeLabel, tr } from "./i18n";
-
-export interface StoryTakeaway {
-  tone: "positive" | "attention" | "neutral";
-  badge: string;
-  headline: string;
-  detail?: string;
-}
 
 export interface ActionConclusion {
   priority: number;
@@ -17,15 +10,6 @@ export interface ActionConclusion {
 }
 
 export interface ViewStoryBundle {
-  verdictTone: "positive" | "attention" | "neutral";
-  verdictHeadline: string;
-  verdictSubline: string;
-  pillars: {
-    strength: string;
-    bottleneck: string;
-    nextFocus: string;
-  };
-  takeaways: Record<string, StoryTakeaway>;
   conclusions: ActionConclusion[];
 }
 
@@ -77,56 +61,14 @@ export function buildComprehensiveStory(analysis: Record<string, any>): ViewStor
   const mealOverall = meal.overall ?? {};
   const weight = analysis.weight ?? {};
   const activity = analysis.activity ?? analysis.steps ?? {};
-  const sleep = analysis.sleep ?? {};
-  const timeline = (analysis.timeline ?? []) as Array<Record<string, any>>;
   const correlations = analysis.correlations ?? {};
 
-  // 1. Timeline takeaway
-  const weightSeries = (weight.series ?? []) as Array<Record<string, any>>;
-  const netDelta = safeNum(weight.net_change_kg);
   const ma7 = safeNum(weight.latest_ma7_kg);
-  const minKg = safeNum(weight.min_kg);
-  const maxKg = safeNum(weight.max_kg);
-  const jumpEntry = weightSeries
-    .filter((p) => p.delta_kg != null)
-    .sort((a, b) => Math.abs(b.delta_kg) - Math.abs(a.delta_kg))[0];
-
-  const fbEntries = timeline.filter((t) => Boolean(t.feedback));
-  const symptomEntries = timeline.filter((t) => (t.feedback_flags ?? []).length > 0);
   const tiredSessions = ((wo.sessions_detail ?? []) as Array<Record<string, any>>).filter(
     (s) => s.condition === "tired",
   );
 
-  let timelineTakeaway: StoryTakeaway;
-  if (weightSeries.length >= 2 && ma7 != null) {
-    const trendWord =
-      netDelta == null
-        ? "유지 중"
-        : netDelta <= -0.5
-          ? "완만히 감소 중"
-          : netDelta >= 0.5
-            ? "소폭 증가 중"
-            : "안정적으로 유지 중";
-    const jumpHint =
-      jumpEntry && Math.abs(jumpEntry.delta_kg) >= 0.6
-        ? ` (${jumpEntry.date.slice(5)}에 하루 ${fmtSigned(jumpEntry.delta_kg, 1, "kg")} 급변)`
-        : "";
-    timelineTakeaway = {
-      tone: tiredSessions.length >= 2 || symptomEntries.length >= 3 ? "attention" : "positive",
-      badge: "흐름 요약",
-      headline: `체중 7일 평균 추세선은 ${fmtNum(ma7, 1)}kg으로 전체 기간 ${trendWord}입니다${jumpHint}.`,
-      detail: `기록 범위 ${fmtNum(minKg, 1)}~${fmtNum(maxKg, 1)}kg · 운동 ${wo.total_clean_sessions ?? 0}회 · 증상/피로 메모 ${symptomEntries.length}일`,
-    };
-  } else {
-    timelineTakeaway = {
-      tone: "neutral",
-      badge: "기록 현황",
-      headline: `운동 ${wo.total_clean_sessions ?? 0}회, 식단 ${mealOverall.meal_count ?? 0}끼, 피드백 ${fbEntries.length}건이 날짜축 위에 정리되었습니다.`,
-      detail: "체중 기록이 2일 이상 쌓이면 7일 평균 추세선이 함께 표시됩니다.",
-    };
-  }
-
-  // 2. Next-day weight impact takeaway
+  // Next-day weight impact candidate
   const impact = correlations.next_day_weight_impact ?? {};
   const impactCandidates = Object.entries(IMPACT_NAMES)
     .map(([key, meta]) => {
@@ -143,28 +85,8 @@ export function buildComprehensiveStory(analysis: Record<string, any>): ViewStor
     .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
 
   const topImpact = impactCandidates.find((c) => c.key !== "workout_day" && c.withD > 0) ?? impactCandidates[0];
-  let weightImpactTakeaway: StoryTakeaway;
-  if (topImpact) {
-    const withoutStr =
-      topImpact.withoutD != null
-        ? `, 반대의 날은 평균 ${fmtSigned(topImpact.withoutD, 2, "kg")}`
-        : "";
-    weightImpactTakeaway = {
-      tone: topImpact.withD >= 0.15 && topImpact.key !== "workout_day" ? "attention" : "neutral",
-      badge: "체중 변동 주원인",
-      headline: `${topImpact.meta.withAction} 다음 날 체중은 평균 ${fmtSigned(topImpact.withD, 2, "kg")} 변했고${withoutStr} 나타났습니다.`,
-      detail: `${topImpact.meta.label} 관측 ${topImpact.withN}일 기준 · 하루 단위 급등은 수분·염분 영향이 큽니다.`,
-    };
-  } else {
-    weightImpactTakeaway = {
-      tone: "neutral",
-      badge: "체중 비교",
-      headline: "연속된 날짜의 체중 기록이 부족해 익일 체중 변화를 비교하기 어렵습니다.",
-      detail: "이틀 연속 체중이 기록되면 식단·야식·운동 여부에 따른 다음 날 체중 차이를 자동 비교합니다.",
-    };
-  }
 
-  // 3. D-1/D-2 trigger lag takeaway (filter out tiny-sample noise <3 occurrences or <2 symptom hits)
+  // D-1/D-2 trigger lag candidate (filter out tiny-sample noise <3 occurrences or <2 symptom hits)
   const lag = correlations.trigger_lag_rates ?? {};
   const baselineRates = (lag.baseline_rates ?? {}) as Record<string, number>;
   const anySym = lag.symptom_groups?.any_symptom;
@@ -173,7 +95,7 @@ export function buildComprehensiveStory(analysis: Record<string, any>): ViewStor
   const tagCounts = (meal.trigger_tag_counts ?? {}) as Record<string, number>;
   const lateDayCount = Number(meal.late_night_day_count ?? mealOverall.late_night_count ?? 0);
 
-  const rankedTriggers = Object.keys(TRIGGER_LABELS)
+  const topTrig = Object.keys(TRIGGER_LABELS)
     .map((trig) => {
       const sRate = symRates[trig] ?? 0;
       const bRate = baselineRates[trig] ?? 0;
@@ -190,118 +112,7 @@ export function buildComprehensiveStory(analysis: Record<string, any>): ViewStor
       };
     })
     .filter((t) => t.occurrences >= 3 && t.symHits >= 2)
-    .sort((a, b) => b.lift - a.lift || b.sRate - a.sRate);
-  const topTrig = rankedTriggers[0];
-
-  let triggerLagTakeaway: StoryTakeaway;
-  if (symDays > 0 && topTrig && topTrig.sRate > 0) {
-    const liftWord =
-      topTrig.lift >= 5
-        ? `평소(${topTrig.bRate.toFixed(0)}%)보다 +${topTrig.lift.toFixed(0)}%p 더 자주`
-        : `${topTrig.sRate.toFixed(0)}% 비율로`;
-    triggerLagTakeaway = {
-      tone: topTrig.lift >= 10 ? "attention" : "neutral",
-      badge: "지연 반응 단서",
-      headline: `피로·면역 등 증상 기록 직전 1~2일 안에 '${topTrig.label}'이(가) ${liftWord} 나타났습니다.`,
-      detail: `증상 기록 ${symDays}일 중 ${topTrig.symHits}회 동반 (전체 ${topTrig.occurrences}회 관측, 소표본은 참고용 가설)`,
-    };
-  } else {
-    triggerLagTakeaway = {
-      tone: symDays >= 3 ? "neutral" : "positive",
-      badge: symDays >= 3 ? "식단 원인 불명확" : "컨디션 안정",
-      headline:
-        symDays >= 3
-          ? "증상 직전 1~2일에 반복적으로 몰린 특정 음식 트리거는 뚜렷하지 않아, 스트레스·피로 등 생활 요인 영향이 큽니다."
-          : "증상(피로·면역·피부)이 겹친 날짜가 적어 특이 음식 트리거가 두드러지지 않았습니다.",
-      detail: "일일 피드백에 피부·피로 메모를 함께 남기면 음식 vs 생활 피로를 더 정밀하게 분리할 수 있습니다.",
-    };
-  }
-
-  // 4. Feedback takeaway
-  const flagCounts: Record<string, number> = {};
-  for (const item of fbEntries) {
-    for (const fl of (item.feedback_flags ?? []) as string[]) {
-      flagCounts[fl] = (flagCounts[fl] ?? 0) + 1;
-    }
-  }
-  const topFlagEntry = Object.entries(flagCounts).sort((a, b) => b[1] - a[1])[0];
-  const feedbackTakeaway: StoryTakeaway =
-    fbEntries.length > 0
-      ? {
-          tone: symptomEntries.length >= 3 ? "attention" : "neutral",
-          badge: "컨디션 신호",
-          headline: topFlagEntry
-            ? `일일 메모 ${fbEntries.length}건 중 '${FLAG_LABELS[topFlagEntry[0]] ?? topFlagEntry[0]}' 신호가 ${topFlagEntry[1]}회로 가장 많았습니다.`
-            : `총 ${fbEntries.length}건의 일일 피드백이 기록되어 있습니다.`,
-          detail: "피로·면역 칩으로 해당 날짜만 모아 전후 식단/운동 맥락을 대조해 볼 수 있습니다.",
-        }
-      : {
-          tone: "neutral",
-          badge: "메모 비어있음",
-          headline: "아직 기록된 일일 피드백이 없습니다.",
-          detail: "피곤함·피부 상태를 한 줄로 남기면 생활 요인과 음식 요인을 분리할 수 있습니다.",
-        };
-
-  // Extra coverage for activity/sleep
-  const extraParts: string[] = [];
-  if (activity.count > 0 && activity.avg_steps != null) {
-    extraParts.push(`일평균 ${fmtInt(activity.avg_steps)}보`);
-  }
-  if (sleep.count > 0 && sleep.avg_hours != null) {
-    extraParts.push(`평균 수면 ${fmtNum(sleep.avg_hours, 1)}시간`);
-  }
-
-  if (timelineTakeaway.detail && extraParts.length > 0) {
-    timelineTakeaway.detail = `${timelineTakeaway.detail} · ${extraParts.join(" · ")}`;
-  }
-
-  // Overall Verdict & Pillars
-  const mealScore = safeNum(mealOverall.avg_score);
-  const avgPerWeek = safeNum(wo.avg_sessions_per_week);
-  const strengthParts: string[] = [];
-  if (ma7 != null) strengthParts.push(`체중 추세(${fmtNum(ma7, 1)}kg) 안정`);
-  if ((wo.total_clean_sessions ?? 0) > 0) {
-    strengthParts.push(
-      avgPerWeek != null ? `주 ${fmtNum(avgPerWeek, 1)}회 꾸준한 운동` : `운동 ${wo.total_clean_sessions}회 수행`,
-    );
-  }
-  if (activity.count > 0 && activity.avg_steps != null) {
-    strengthParts.push(`활동량 평균 ${fmtInt(activity.avg_steps)}보`);
-  }
-
-  const bottleneckParts: string[] = [];
-  if (topImpact && topImpact.withD >= 0.15 && topImpact.key !== "workout_day") {
-    bottleneckParts.push(`${topImpact.meta.label} 후 익일 ${fmtSigned(topImpact.withD, 2, "kg")}`);
-  }
-  if (topTrig && topTrig.lift >= 10) {
-    bottleneckParts.push(`증상 전 ${topTrig.label} +${topTrig.lift.toFixed(0)}%p`);
-  }
-  if (tiredSessions.length > 0) {
-    bottleneckParts.push(`운동 '지침' ${tiredSessions.length}회`);
-  }
-  if (bottleneckParts.length === 0 && mealScore != null && mealScore < 3.0) {
-    bottleneckParts.push(`식단 평균 ${fmtNum(mealScore, 2)}점 개선 여지`);
-  }
-
-  const verdictTone: ViewStoryBundle["verdictTone"] =
-    symptomEntries.length >= 3 || (topTrig && topTrig.lift >= 15) ? "attention" : "positive";
-
-  const verdictHeadline =
-    verdictTone === "attention"
-      ? `체중과 운동 리듬은 안정적이지만, ${topTrig && topTrig.lift >= 10 ? `'${topTrig.label}'과 피로 누적` : "피로 누적과 야식 패턴"}이 컨디션을 흔들고 있습니다.`
-      : `기록된 ${timeline.length}일 동안 체중·운동·생활 리듬이 전반적으로 큰 이탈 없이 유지되고 있습니다.`;
-
-  const verdictSubline = [
-    ma7 != null ? `7일 평균 체중 ${fmtNum(ma7, 1)}kg` : null,
-    (wo.total_clean_sessions ?? 0) > 0 ? `운동 ${wo.total_clean_sessions}세션` : null,
-    mealScore != null ? `식단 평균 ${fmtNum(mealScore, 2)}점` : null,
-    activity.count > 0 && activity.avg_steps != null
-      ? `활동 ${fmtInt(activity.avg_steps)}보 (${activity.count}일)`
-      : null,
-    sleep.count > 0 && sleep.avg_hours != null ? `수면 ${fmtNum(sleep.avg_hours, 1)}h (${sleep.count}일)` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+    .sort((a, b) => b.lift - a.lift || b.sRate - a.sRate)[0];
 
   // 3 Prioritized Comprehensive Conclusions
   const conclusions: ActionConclusion[] = [
@@ -389,26 +200,7 @@ export function buildComprehensiveStory(analysis: Record<string, any>): ViewStor
     },
   ];
 
-  return {
-    verdictTone,
-    verdictHeadline,
-    verdictSubline,
-    pillars: {
-      strength: strengthParts.join(" · ") || "데이터 기록 시작 단계",
-      bottleneck: bottleneckParts.join(" · ") || "뚜렷한 급락 신호 없음",
-      nextFocus:
-        topTrig && topTrig.lift >= 10
-          ? `피로 누적일의 ${topTrig.label} 줄이기`
-          : "운동 · 식단 탭의 1순위 병목 교정",
-    },
-    takeaways: {
-      timeline: timelineTakeaway,
-      weightImpact: weightImpactTakeaway,
-      triggerLag: triggerLagTakeaway,
-      feedback: feedbackTakeaway,
-    },
-    conclusions,
-  };
+  return { conclusions };
 }
 
 export function buildWorkoutStory(analysis: Record<string, any>): ViewStoryBundle {
@@ -416,19 +208,6 @@ export function buildWorkoutStory(analysis: Record<string, any>): ViewStoryBundl
   const sessionsCount = Number(wo.total_clean_sessions ?? 0);
   if (sessionsCount === 0) {
     return {
-      verdictTone: "neutral",
-      verdictHeadline: "아직 분석할 핏앤밀 운동 기록이 없습니다.",
-      verdictSubline: "CSV에 [운동] 섹션이 포함되면 루틴 균형, 피로도, 종목별 성장을 자동 분석합니다.",
-      pillars: {
-        strength: "운동 데이터 대기 중",
-        bottleneck: "-",
-        nextFocus: "핏앤밀에서 운동 1세션 이상 기록 후 내보내기",
-      },
-      takeaways: {
-        weeklySplit: { tone: "neutral", badge: "기록 없음", headline: "주차별 부위 분할 데이터가 없습니다." },
-        fatigueRest: { tone: "neutral", badge: "기록 없음", headline: "휴식시간 및 컨디션 데이터가 없습니다." },
-        exerciseProgression: { tone: "neutral", badge: "기록 없음", headline: "종목별 추정 1회 최대중량 데이터가 없습니다." },
-      },
       conclusions: [
         {
           priority: 1,
@@ -449,11 +228,6 @@ export function buildWorkoutStory(analysis: Record<string, any>): ViewStoryBundl
   const weeks = (matrix.weeks ?? []) as Array<{ label: string; cells: Record<string, { sets: number; volume_kg: number }> }>;
   const coreParts = ["chest", "back", "legs", "shoulder", "arms", "core"];
 
-  // Keys below are body-part codes; the entries built for display carry the label instead.
-  const sortedBySets = Object.entries(bpMap)
-    .sort((a, b) => b[1].sets - a[1].sets)
-    .map(([bp, info]) => [codeLabel("body_part", bp), info] as [string, (typeof bpMap)[string]]);
-  const topParts = sortedBySets.slice(0, 2);
   const gapCandidate = coreParts
     .map((bp) => {
       const info = bpMap[bp];
@@ -468,36 +242,10 @@ export function buildWorkoutStory(analysis: Record<string, any>): ViewStoryBundl
     })
     .sort((a, b) => a.activeWeeks - b.activeWeeks || a.sets - b.sets)[0];
 
-  const maxDiscrepancy = Object.entries(bpMap)
-    .map(([bp, info]) => ({
-      bp: codeLabel("body_part", bp),
-      diff: info.volume_share_pct - info.set_share_pct,
-      setShare: info.set_share_pct,
-      volShare: info.volume_share_pct,
-    }))
-    .sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff))[0];
-
-  const isSevereGap = gapCandidate && (gapCandidate.sets === 0 || (weeks.length >= 2 && gapCandidate.activeWeeks <= Math.floor(weeks.length / 2)));
-
-  const weeklySplitTakeaway: StoryTakeaway = {
-    tone: isSevereGap ? "attention" : "positive",
-    badge: isSevereGap ? "부위 공백 감지" : "분할 균형 양호",
-    headline:
-      topParts.length >= 2 && gapCandidate
-        ? `${topParts[0][0]}(${topParts[0][1].set_share_pct}%)·${topParts[1][0]}(${topParts[1][1].set_share_pct}%) 비중이 가장 높고, '${gapCandidate.bp}'은 ${weeks.length}주 중 ${gapCandidate.activeWeeks}주만 수행(${gapCandidate.share}%)해 가장 비어 있습니다.`
-        : `총 ${sessionsCount}세션, ${wo.total_sets ?? 0}세트가 기록되었습니다.`,
-    detail:
-      maxDiscrepancy && Math.abs(maxDiscrepancy.diff) >= 4
-        ? `${maxDiscrepancy.bp}는 세트 비중(${maxDiscrepancy.setShare}%) 대비 볼륨 비중(${maxDiscrepancy.volShare}%) 차이가 가장 큽니다.`
-        : undefined,
-  };
-
-  // Fatigue & Rest
   const condBreak = (wo.condition_breakdown ?? {}) as Record<
     string,
     { sessions: number; avg_sets: number; avg_volume_kg: number; avg_rest_sec: number | null; dates: string[] }
   >;
-  const fresh = condBreak.refreshed;
   const tired = condBreak.tired;
   const rest = wo.rest_analytics ?? {};
   const medRest = safeNum(rest.median_sec);
@@ -505,65 +253,11 @@ export function buildWorkoutStory(analysis: Record<string, any>): ViewStoryBundl
   const measuredSets = Number(rest.measured_sets ?? 0);
   const over180Pct = measuredSets > 0 ? (over180 / measuredSets) * 100 : 0;
 
-  let fatigueTakeaway: StoryTakeaway;
-  if (tired && tired.sessions > 0) {
-    const freshVolText = fresh ? `개운함 세션(평균 ${fmtInt(fresh.avg_volume_kg)}kg` : "평소";
-    const freshRestText = fresh?.avg_rest_sec != null ? `, 휴식 ${fmtNum(fresh.avg_rest_sec, 0)}초)` : fresh ? ")" : "";
-    fatigueTakeaway = {
-      tone: "attention",
-      badge: "피로 임계 신호",
-      headline: `'지침' 세션(${tired.sessions}회)은 평균 ${fmtInt(tired.avg_volume_kg)}kg · 휴식 ${fmtNum(tired.avg_rest_sec, 0)}초로 ${freshVolText}${freshRestText}보다 부하와 휴식이 모두 컸습니다.`,
-      detail: `전체 세트 휴식 중앙값 ${medRest ?? "-"}초 · 3분(180초) 초과 세트 ${over180}회(${over180Pct.toFixed(0)}%)`,
-    };
-  } else {
-    fatigueTakeaway = {
-      tone: over180Pct >= 25 ? "attention" : "positive",
-      badge: "휴식 밀도 양호",
-      headline: `세트 간 실제 휴식 중앙값은 ${medRest ?? "-"}초이며, '지침'으로 끝난 세션 없이 안정적으로 수행했습니다.`,
-      detail: `측정 ${measuredSets}세트 중 3분 초과 휴식은 ${over180}회(${over180Pct.toFixed(0)}%)입니다.${rest.target_compliance ? ` · 목표 준수율 ${rest.target_compliance.compliance_pct}%` : ""}`,
-    };
-  }
-
-  // Exercise Progression
   const exSeries = Object.entries((wo.exercise_series ?? {}) as Record<string, Record<string, any>>);
   const multiEx = exSeries.filter(([, v]) => (v.points?.length ?? 0) >= 2 && v.trend_pct != null);
   const rising = multiEx.filter(([, v]) => Number(v.trend_pct) > 2).sort((a, b) => Number(b[1].trend_pct) - Number(a[1].trend_pct));
   const falling = multiEx.filter(([, v]) => Number(v.trend_pct) < -2).sort((a, b) => Number(a[1].trend_pct) - Number(b[1].trend_pct));
   const topGainer = rising[0];
-
-  const progressionTakeaway: StoryTakeaway =
-    multiEx.length > 0
-      ? {
-          tone: rising.length >= falling.length ? "positive" : "attention",
-          badge: "점진적 과부하",
-          headline: topGainer
-            ? `2회 이상 기록된 ${multiEx.length}종목 중 ${rising.length}종목의 추정 1회 최대중량(1RM)이 상승했고, '${topGainer[0]}'이(${fmtSigned(topGainer[1].trend_pct, 1, "%")}) 가장 크게 늘었습니다.`
-            : `2회 이상 반복한 ${multiEx.length}종목 중 하락 추세 종목이 ${falling.length}개 있어 중량·컨디션 점검이 필요합니다.`,
-          detail: "좌측 목록에서 부위를 눌러 종목별 최고 무게와 최근 세트 구성을 확인하세요.",
-        }
-      : {
-          tone: "neutral",
-          badge: "단일 기록",
-          headline: "종목별 성장 추이를 비교하려면 같은 종목을 2세션 이상 수행한 기록이 필요합니다.",
-          detail: "좌측에서 종목을 선택하면 현재 기록된 최고 무게와 세트 구성을 볼 수 있습니다.",
-        };
-
-  const verdictTone: ViewStoryBundle["verdictTone"] = isSevereGap || (tired && tired.sessions >= 2) ? "attention" : "positive";
-  const avgWeekStr = wo.avg_sessions_per_week != null ? `주 평균 ${fmtNum(wo.avg_sessions_per_week, 1)}회` : `총 ${sessionsCount}회`;
-
-  const verdictHeadline =
-    isSevereGap && gapCandidate
-      ? `${avgWeekStr}로 성실히 운동하고 있지만, '${gapCandidate.bp}' 빈도 보강이 가장 시급한 과제입니다.`
-      : `${avgWeekStr} 운동하며 전반적인 부위 밸런스와 점진적 과부하가 순조롭게 진행 중입니다.`;
-
-  const verdictSubline = [
-    `${sessionsCount}세션 · ${wo.total_sets ?? 0}세트`,
-    `총 볼륨 ${fmtInt(wo.total_volume_kg)}kg`,
-    wo.avg_valid_duration_min != null ? `평균 ${wo.avg_valid_duration_min}분` : null,
-    medRest != null ? `휴식 중앙값 ${medRest}초` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
 
   const conclusions: ActionConclusion[] = [
     gapCandidate
@@ -655,27 +349,7 @@ export function buildWorkoutStory(analysis: Record<string, any>): ViewStoryBundl
         },
   ];
 
-  return {
-    verdictTone,
-    verdictHeadline,
-    verdictSubline,
-    pillars: {
-      strength: topParts.length ? `${topParts.map(([bp, i]) => `${bp}(${i.sets}세트)`).join("·")} 중심 꾸준한 수행` : `${sessionsCount}세션 수행`,
-      bottleneck:
-        isSevereGap && gapCandidate
-          ? `${gapCandidate.bp} 빈도 공백 (${weeks.length}주 중 ${gapCandidate.activeWeeks}주)`
-          : tired?.sessions
-            ? `고볼륨 지침 세션 ${tired.sessions}회`
-            : "두드러진 부위 공백 없음",
-      nextFocus: gapCandidate ? `${gapCandidate.bp} 주 1~2회 고정 배치 + 증량 종목 도전` : "점진적 과부하 유지",
-    },
-    takeaways: {
-      weeklySplit: weeklySplitTakeaway,
-      fatigueRest: fatigueTakeaway,
-      exerciseProgression: progressionTakeaway,
-    },
-    conclusions,
-  };
+  return { conclusions };
 }
 
 export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
@@ -685,20 +359,6 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
 
   if (mealCount === 0) {
     return {
-      verdictTone: "neutral",
-      verdictHeadline: "아직 분석할 핏앤밀 식단 기록이 없습니다.",
-      verdictSubline: "CSV에 [식단] 섹션이 포함되면 5대 영양소 병목, 취약 끼니, 24시간 식사 리듬을 자동 분석합니다.",
-      pillars: {
-        strength: "식단 데이터 대기 중",
-        bottleneck: "-",
-        nextFocus: "핏앤밀에서 식단 기록 후 내보내기",
-      },
-      takeaways: {
-        balanceOverview: { tone: "neutral", badge: "기록 없음", headline: "5대 영양소 평균 데이터가 없습니다." },
-        nutrientHeatmap: { tone: "neutral", badge: "기록 없음", headline: "끼니/방식별 병목 데이터가 없습니다." },
-        mealRhythm: { tone: "neutral", badge: "기록 없음", headline: "식사 시간 리듬 데이터가 없습니다." },
-        dietPatterns: { tone: "neutral", badge: "기록 없음", headline: "반복 식습관 태그 데이터가 없습니다." },
-      },
       conclusions: [
         {
           priority: 1,
@@ -731,37 +391,18 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
   bottlenecks.sort((a, b) => b.severity - a.severity);
 
   const primaryBn = bottlenecks[0];
-  const secondaryBn = bottlenecks[1];
   const wk = meal.weekday_vs_weekend?.weekday ?? {};
   const we = meal.weekday_vs_weekend?.weekend ?? {};
   const wkScore = safeNum(wk.avg_score);
   const weScore = safeNum(we.avg_score);
   const scoreGap = wkScore != null && weScore != null ? weScore - wkScore : null;
 
-  const balanceTakeaway: StoryTakeaway = {
-    tone: bottlenecks.length > 0 ? "attention" : "positive",
-    badge: primaryBn ? `1순위 병목: ${primaryBn.name}` : "영양 균형 양호",
-    headline: primaryBn
-      ? `${primaryBn.name}(${fmtNum(primaryBn.val, 2)}점 · ${primaryBn.kind === "low" ? "부족" : "과다"})${secondaryBn ? `과 ${secondaryBn.name}(${fmtNum(secondaryBn.val, 2)}점)` : ""}이 전체 식단 점수를 끌어내리는 핵심 원인입니다.`
-      : `5대 영양 지표가 극단적인 치우침 없이 균형 범위(평균 식단점수 ${fmtNum(overall.avg_score, 2)}점)에 있습니다.`,
-    detail:
-      scoreGap != null
-        ? `평일 ${fmtNum(wkScore, 2)}점 vs 주말 ${fmtNum(weScore, 2)}점 (${scoreGap < -0.1 ? `주말에 ${fmtNum(Math.abs(scoreGap), 2)}점 하락` : scoreGap > 0.1 ? `주말이 ${fmtNum(scoreGap, 2)}점 높음` : "평일·주말 차이 적음"})`
-        : undefined,
-  };
-
-  // Heatmap takeaway: find lowest meal_type and lowest meal_style (count >= 2)
   // [label, aggregate, code]: labels for the text, codes for the rules.
   const typeEntries = Object.entries((meal.by_meal_type ?? {}) as Record<string, Record<string, any>>)
     .filter(([, v]) => (v.meal_count ?? 0) >= 2 && v.avg_score != null)
     .map(([k, v]) => [codeLabel("meal_type", k), v, k] as [string, Record<string, any>, string]);
   const worstType = [...typeEntries].sort((a, b) => Number(a[1].avg_score) - Number(b[1].avg_score))[0];
   const bestType = [...typeEntries].sort((a, b) => Number(b[1].avg_score) - Number(a[1].avg_score))[0];
-
-  const styleEntries = Object.entries((meal.by_meal_style ?? {}) as Record<string, Record<string, any>>)
-    .filter(([k, v]) => k !== "unknown" && (v.meal_count ?? 0) >= 2 && v.avg_score != null)
-    .map(([k, v]) => [codeLabel("meal_style", k), v] as [string, Record<string, any>]);
-  const worstStyle = [...styleEntries].sort((a, b) => Number(a[1].avg_score) - Number(b[1].avg_score))[0];
 
   const worstTypeWeakNut = worstType
     ? Object.entries(NUTRIENT_LABELS)
@@ -775,86 +416,11 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
         .sort((a, b) => b.badness - a.badness)[0]
     : null;
 
-  const heatmapTakeaway: StoryTakeaway =
-    worstType != null
-      ? {
-          tone: Number(worstType[1].avg_score) < 2.7 ? "attention" : "neutral",
-          badge: "취약 끼니 특정",
-          headline: `끼니 중 '${worstType[0]}'(평균 ${fmtNum(worstType[1].avg_score, 2)}점 · ${worstType[1].meal_count}회)이 가장 낮고${worstTypeWeakNut ? `, 특히 ${worstTypeWeakNut.name}(${fmtNum(worstTypeWeakNut.val, 2)})이 ${worstTypeWeakNut.kind}입니다.` : "."}`,
-          detail: [
-            bestType ? `가장 양호한 끼니: ${bestType[0]}(${fmtNum(bestType[1].avg_score, 2)}점)` : null,
-            worstStyle ? `취약 식사방식: ${worstStyle[0]}(${fmtNum(worstStyle[1].avg_score, 2)}점 · ${worstStyle[1].meal_count}끼)` : null,
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        }
-      : {
-          tone: "neutral",
-          badge: "분류 요약",
-          headline: "식사종류와 식사방식별 점수 차이를 한눈에 비교할 수 있습니다.",
-        };
-
-  // Meal Rhythm takeaway
-  const ew = meal.eating_window ?? {};
   const peakHour = Object.entries((meal.snack_latenight_hours ?? {}) as Record<string, number>).sort(
     (a, b) => b[1] - a[1],
   )[0];
   const lateCount = Number(overall.late_night_count ?? 0);
-  const snackCount = Number(overall.snack_count ?? 0);
-
-  const rhythmTakeaway: StoryTakeaway = {
-    tone: lateCount >= 5 || (ew.avg_span_hours != null && ew.avg_span_hours >= 13) ? "attention" : "neutral",
-    badge: "시간대 리듬",
-    headline:
-      ew.avg_first_hour != null && ew.avg_last_hour != null
-        ? `평균 식사 시간은 ${fmtHour(ew.avg_first_hour)}~${fmtHour(ew.avg_last_hour)}(약 ${fmtNum(ew.avg_span_hours, 1)}시간)이며, 간식 ${snackCount}회·야식 ${lateCount}회가 주황색 주의 구간을 채우고 있습니다.`
-        : `간식 ${snackCount}회, 야식 ${lateCount}회가 기록되었습니다.`,
-    detail: peakHour
-      ? `간식·야식이 가장 몰리는 시간대: ${peakHour[0]} 전후 (${peakHour[1]}회)${ew.after_midnight_count ? ` · 자정 이후 섭취 ${ew.after_midnight_count}회` : ""}`
-      : undefined,
-  };
-
-  // Diet Patterns takeaway
   const topTags = Object.entries((meal.trigger_tag_counts ?? {}) as Record<string, number>).slice(0, 2);
-  const satiety = (meal.satiety_counts ?? {}) as Record<string, number>;
-  const topSatiety = Object.entries(satiety)
-    .sort((a, b) => b[1] - a[1])
-    .map(([k, v]) => [codeLabel("satiety", k), v] as [string, number])[0];
-
-  const patternTakeaway: StoryTakeaway =
-    topTags.length > 0
-      ? {
-          tone: topTags[0][1] / mealCount >= 0.35 ? "attention" : "neutral",
-          badge: "반복 식습관",
-          headline: `'${TRIGGER_LABELS[topTags[0][0]] ?? topTags[0][0]}' 포함 식사가 ${topTags[0][1]}회(전체의 ${Math.round((topTags[0][1] / mealCount) * 100)}%)로 가장 자주 반복되었습니다.`,
-          detail: [
-            topTags[1] ? `2위: ${TRIGGER_LABELS[topTags[1][0]] ?? topTags[1][0]} (${topTags[1][1]}회)` : null,
-            topSatiety ? `가장 많은 포만감: '${topSatiety[0]}' (${topSatiety[1]}회)` : null,
-          ]
-            .filter(Boolean)
-            .join(" · "),
-        }
-      : {
-          tone: "positive",
-          badge: "패턴 요약",
-          headline: "특정 고부하 원재료(밀가루·튀김·주류 등)의 반복 편중이 크지 않습니다.",
-        };
-
-  const verdictTone: ViewStoryBundle["verdictTone"] =
-    bottlenecks.length >= 2 || lateCount >= 6 || Number(overall.avg_score ?? 3) < 2.9 ? "attention" : "positive";
-
-  const verdictHeadline =
-    primaryBn && worstType
-      ? `전체 평균 ${fmtNum(overall.avg_score, 2)}점 — '${worstType[0]}'의 ${primaryBn.name} ${primaryBn.kind === "low" ? "부족" : "과다"}${secondaryBn ? ` 및 ${secondaryBn.name} ${secondaryBn.kind === "low" ? "부족" : "과다"}` : ""}만 잡아도 점수가 빠르게 오릅니다.`
-      : `총 ${mealCount}끼 평균 ${fmtNum(overall.avg_score, 2)}점으로 식단 기본기가 잘 잡혀 있습니다.`;
-
-  const verdictSubline = [
-    `${overall.days ?? 0}일 · ${mealCount}끼 (하루 평균 ${fmtNum(meal.avg_meals_per_day, 1)}끼)`,
-    `간식 ${snackCount} · 야식 ${lateCount}회`,
-    ew.avg_span_hours != null ? `평균 식사창 ${fmtNum(ew.avg_span_hours, 1)}h` : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
 
   const conclusions: ActionConclusion[] = [
     primaryBn
@@ -958,21 +524,5 @@ export function buildDietStory(analysis: Record<string, any>): ViewStoryBundle {
         },
   ];
 
-  return {
-    verdictTone,
-    verdictHeadline,
-    verdictSubline,
-    pillars: {
-      strength: bestType ? `${bestType[0]}(${fmtNum(bestType[1].avg_score, 2)}점) 중심 본식 구성 양호` : `총 ${mealCount}끼 기록`,
-      bottleneck: primaryBn ? `${primaryBn.name}(${fmtNum(primaryBn.val, 2)}점) · ${worstType?.[0] ?? "간식/야식"}` : "특이 병목 없음",
-      nextFocus: primaryBn ? `${worstType?.[0] ?? "취약 끼니"}에서 ${primaryBn.name} 개선` : "21시 이후 야식 줄이기",
-    },
-    takeaways: {
-      balanceOverview: balanceTakeaway,
-      nutrientHeatmap: heatmapTakeaway,
-      mealRhythm: rhythmTakeaway,
-      dietPatterns: patternTakeaway,
-    },
-    conclusions,
-  };
+  return { conclusions };
 }

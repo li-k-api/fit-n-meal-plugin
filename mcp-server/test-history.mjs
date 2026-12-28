@@ -284,12 +284,16 @@ try {
     insights: [],
   }), "utf-8");
   server = await startServer(legacyDir, profilePath);
-  let legacyMeta = null;
-  for (let i = 0; i < 50 && !legacyMeta?.month; i += 1) {
+  const prefDuringBackfill = await server.call("fitnmeal_save_prefs", { theme: "dark", sidebar: "rail" });
+  assert.ok(!prefDuringBackfill.isError, text(prefDuringBackfill));
+  let legacyPayload = null;
+  for (let i = 0; i < 50 && !legacyPayload?.datasets?.[0]?.month; i += 1) {
     await new Promise((r) => setTimeout(r, 100));
-    legacyMeta = (await server.call("open_fitnmeal_workbench", {})).structuredContent.datasets[0];
+    legacyPayload = (await server.call("open_fitnmeal_workbench", {})).structuredContent;
   }
-  assert.equal(legacyMeta.month, "2026-09", "legacy dataset backfilled");
+  assert.equal(legacyPayload.datasets[0].month, "2026-09", "legacy dataset backfilled");
+  assert.equal(legacyPayload.theme, "dark", "theme saved during backfill is preserved");
+  assert.equal(legacyPayload.sidebar, "rail", "sidebar saved during backfill is preserved");
   assert.ok(await exists(path.join(legacyDir, "history", "2026-09.json")));
 
   console.log("MCP history test PASSED (all assertions green)");

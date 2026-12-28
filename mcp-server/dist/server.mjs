@@ -1,4 +1,5 @@
 // mcp-server/src/server.ts
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -403,6 +404,17 @@ var ProfileValidationError = class extends Error {
   issues;
 };
 var ANALYSIS_SCHEMA = 5;
+var INLINE_JSON_ARG_MAX_BYTES = 4096;
+var MAX_REVIEW_CACHE = 24;
+function setBoundedCache(map, key, value, limit) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === void 0) break;
+    map.delete(oldest);
+  }
+}
 var WorkbenchStore = class {
   /** Language of the text the analyzer writes (warnings, review labels). Cached summaries in another language are re-analyzed. */
   lang = "ko";
@@ -416,6 +428,16 @@ var WorkbenchStore = class {
   profilePath;
   /** Pre-6-1 location; migrated once by ensureInitialized(). */
   legacyProfilePath;
+  initPromise = null;
+  inMutation = new AsyncLocalStorage();
+  mutationTail = Promise.resolve();
+  stateCache = null;
+  profileCache = null;
+  profileInFlight = null;
+  profileEpoch = 0;
+  analysisCache = /* @__PURE__ */ new Map();
+  briefingCache = /* @__PURE__ */ new Map();
+  reviewCache = /* @__PURE__ */ new Map();
   constructor(pluginRoot, dataDir, profilePath = null) {
     this.pluginRoot = pluginRoot;
     this.dataDir = dataDir;
@@ -425,7 +447,42 @@ var WorkbenchStore = class {
     this.profilePath = profilePath ?? path.join(pluginRoot, "user-profile.md");
     this.legacyProfilePath = path.join(dataDir, "profile.md");
   }
-  async ensureInitialized() {
+  runExclusive(fn) {
+    if (this.inMutation.getStore()) return fn();
+    const run = this.mutationTail.then(() => this.inMutation.run(true, fn));
+    this.mutationTail = run.then(
+      () => void 0,
+      () => void 0
+    );
+    return run;
+  }
+  async updateState(mutator) {
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const result = await mutator(state);
+      await this.writeState(state);
+      return { state, result };
+    });
+  }
+  async statFile(filePath) {
+    try {
+      const st = await fs.stat(filePath, { bigint: true });
+      return { mtimeNs: st.mtimeNs, size: st.size };
+    } catch (err) {
+      if (err?.code === "ENOENT") return null;
+      throw err;
+    }
+  }
+  ensureInitialized() {
+    if (!this.initPromise) {
+      this.initPromise = this.doEnsureInitialized().catch((err) => {
+        this.initPromise = null;
+        throw err;
+      });
+    }
+    return this.initPromise;
+  }
+  async doEnsureInitialized() {
     await fs.mkdir(this.datasetsDir, { recursive: true });
     if (!existsSync(this.statePath)) {
       const initial = {
@@ -442,7 +499,7 @@ var WorkbenchStore = class {
         language: "auto",
         uiLocale: null
       };
-      await fs.writeFile(this.statePath, JSON.stringify(initial, null, 2), "utf-8");
+      await this.writeFileAtomic(this.statePath, JSON.stringify(initial, null, 2));
     }
     await this.migrateLegacyProfile();
     if (!existsSync(this.profilePath)) {
@@ -457,6 +514,12 @@ var WorkbenchStore = class {
   }
   async readState() {
     await this.ensureInitialized();
+    const st = await this.statFile(this.statePath);
+    if (st && this.stateCache && this.stateCache.mtimeNs === st.mtimeNs && this.stateCache.size === st.size) {
+      const cachedState = structuredClone(this.stateCache.state);
+      this.setLang(effectiveLang(cachedState));
+      return cachedState;
+    }
     const raw = await fs.readFile(this.statePath, "utf-8");
     const parsed = JSON.parse(raw);
     const legacyAuto = typeof parsed.autoAiBriefing === "boolean" ? parsed.autoAiBriefing : true;
@@ -477,6 +540,9 @@ var WorkbenchStore = class {
       language: parsed.language === "ko" || parsed.language === "en" ? parsed.language : "auto",
       uiLocale: typeof parsed.uiLocale === "string" && parsed.uiLocale ? parsed.uiLocale : null
     };
+    if (st) {
+      this.stateCache = { mtimeNs: st.mtimeNs, size: st.size, state: structuredClone(state) };
+    }
     this.setLang(effectiveLang(state));
     return state;
   }
@@ -489,8 +555,9 @@ var WorkbenchStore = class {
   }
   async writeState(state) {
     this.setLang(effectiveLang(state));
-    await fs.mkdir(this.dataDir, { recursive: true });
-    await fs.writeFile(this.statePath, JSON.stringify(state, null, 2), "utf-8");
+    await this.writeFileAtomic(this.statePath, JSON.stringify(state, null, 2));
+    const st = await this.statFile(this.statePath);
+    this.stateCache = st ? { mtimeNs: st.mtimeNs, size: st.size, state: structuredClone(state) } : null;
   }
   /**
    * Before 6-1 the workbench edited `<data dir>/profile.md` (seeded once from user-profile.md) while
@@ -520,68 +587,138 @@ var WorkbenchStore = class {
   }
   async writeFileAtomic(filePath, text) {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, text, "utf-8");
-    await fs.rename(tmp, filePath);
+    const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    try {
+      await fs.writeFile(tmp, text, "utf-8");
+      await fs.rename(tmp, filePath);
+    } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => {
+      });
+      throw err;
+    }
   }
   async readProfile() {
     await this.ensureInitialized();
     return fs.readFile(this.profilePath, "utf-8");
   }
+  async getCachedProfile() {
+    await this.ensureInitialized();
+    const st = await this.statFile(this.profilePath);
+    if (st && this.profileCache && this.profileCache.mtimeNs === st.mtimeNs && this.profileCache.size === st.size && this.profileCache.lang === this.lang) {
+      return this.profileCache;
+    }
+    if (this.profileInFlight) return this.profileInFlight;
+    const epoch = this.profileEpoch;
+    const targetLang = this.lang;
+    const promise = (async () => {
+      const markdown = await fs.readFile(this.profilePath, "utf-8");
+      const afterSt = await this.statFile(this.profilePath) ?? st;
+      let parsed;
+      try {
+        parsed = parseProfileMarkdown(markdown);
+      } catch (err) {
+        const msg = err instanceof ProfileSyntaxError ? err.message : String(err);
+        parsed = { profile: {}, memos: {}, hasFrontmatter: true, issues: [msg] };
+      }
+      const analysisSubsetObj = {};
+      for (const key of ["skin", "condition", "daily_log"]) {
+        if (parsed.profile[key]) analysisSubsetObj[key] = parsed.profile[key];
+      }
+      const hasAnalysisSubset = Object.keys(analysisSubsetObj).length > 0;
+      const analysisSubset = hasAnalysisSubset ? analysisSubsetObj : null;
+      const analysisHash = hasAnalysisSubset ? crypto.createHash("sha256").update(stableStringify(analysisSubsetObj)).digest("hex").slice(0, 12) : "none";
+      const reviewSubsetObj = {};
+      for (const key of ["body", "training", "diet"]) {
+        if (parsed.profile[key]) reviewSubsetObj[key] = parsed.profile[key];
+      }
+      const pace = readPaceOverride(markdown);
+      if (pace) reviewSubsetObj.body = { ...reviewSubsetObj.body ?? {}, pace_pct_per_week: pace };
+      const hasReviewSubset = Object.keys(reviewSubsetObj).length > 0;
+      const reviewSubset = hasReviewSubset ? reviewSubsetObj : null;
+      const reviewHash = hasReviewSubset ? crypto.createHash("sha256").update(stableStringify(reviewSubsetObj)).digest("hex").slice(0, 12) : "none";
+      const entry = {
+        mtimeNs: afterSt?.mtimeNs ?? -1n,
+        size: afterSt?.size ?? -1n,
+        lang: targetLang,
+        markdown,
+        profile: parsed.profile,
+        memos: parsed.memos,
+        hasFrontmatter: parsed.hasFrontmatter,
+        issues: parsed.issues,
+        analysisSubset,
+        analysisHash,
+        reviewSubset,
+        reviewHash
+      };
+      if (this.profileEpoch === epoch && this.lang === targetLang && afterSt) {
+        this.profileCache = entry;
+      }
+      return entry;
+    })().finally(() => {
+      if (this.profileInFlight === promise) this.profileInFlight = null;
+    });
+    this.profileInFlight = promise;
+    return promise;
+  }
+  invalidateProfileCache() {
+    this.profileEpoch += 1;
+    this.profileCache = null;
+    this.profileInFlight = null;
+  }
   /** Structured view for the UI and analysis. A broken file yields an empty profile plus an issue. */
   async readProfileParsed() {
-    const markdown = await this.readProfile();
-    try {
-      return { markdown, ...parseProfileMarkdown(markdown) };
-    } catch (err) {
-      const msg = err instanceof ProfileSyntaxError ? err.message : String(err);
-      return { markdown, profile: {}, memos: {}, hasFrontmatter: true, issues: [msg] };
-    }
+    const c = await this.getCachedProfile();
+    return {
+      markdown: c.markdown,
+      profile: structuredClone(c.profile),
+      memos: { ...c.memos },
+      hasFrontmatter: c.hasFrontmatter,
+      issues: [...c.issues]
+    };
   }
   /** Raw markdown save (markdown mode). Broken YAML is rejected and the existing file is kept. */
   async writeProfile(markdown) {
-    await this.ensureInitialized();
-    const parsed = parseProfileMarkdown(markdown);
-    await this.writeFileAtomic(this.profilePath, markdown);
-    return parsed.issues;
+    return this.runExclusive(async () => {
+      await this.ensureInitialized();
+      const parsed = parseProfileMarkdown(markdown);
+      await this.writeFileAtomic(this.profilePath, markdown);
+      this.invalidateProfileCache();
+      return parsed.issues;
+    });
   }
   /** Structured save (form mode). Invalid fields reject the save; unknown keys in the file survive. */
   async writeProfileStructured(profile, memos) {
-    await this.ensureInitialized();
-    const { profile: valid, issues } = validateProfileStrict(profile);
-    if (issues.length) throw new ProfileValidationError(issues);
-    const previous = await fs.readFile(this.profilePath, "utf-8").catch(() => "");
-    await this.writeFileAtomic(this.profilePath, serializeProfile(valid, memos, previous));
+    return this.runExclusive(async () => {
+      await this.ensureInitialized();
+      const { profile: valid, issues } = validateProfileStrict(profile);
+      if (issues.length) throw new ProfileValidationError(issues);
+      const previous = await fs.readFile(this.profilePath, "utf-8").catch(() => "");
+      await this.writeFileAtomic(this.profilePath, serializeProfile(valid, memos, previous));
+      this.invalidateProfileCache();
+    });
   }
   /**
    * The profile fields the Python analyzer uses (keywords, daily-log metrics), plus a hash of them.
    * Cached summaries carry the hash; a mismatch (profile edited since) triggers a re-analysis.
    */
   async analysisProfile() {
-    const { profile } = await this.readProfileParsed();
-    const subset = {};
-    for (const key of ["skin", "condition", "daily_log"]) {
-      if (profile[key]) subset[key] = profile[key];
-    }
-    if (Object.keys(subset).length === 0) return { subset: null, hash: "none" };
-    const hash = crypto.createHash("sha256").update(stableStringify(subset)).digest("hex").slice(0, 12);
-    return { subset, hash };
+    const c = await this.getCachedProfile();
+    return { subset: c.analysisSubset, hash: c.analysisHash };
   }
   /** Profile fields only the monthly review uses (goal pace, focus, suggestions). Passed separately from
    *  analysisProfile() so editing them neither changes the analysis nor triggers a re-analysis. */
   async reviewProfile() {
-    const { profile, markdown } = await this.readProfileParsed();
-    const subset = {};
-    for (const key of ["body", "training", "diet"]) {
-      if (profile[key]) subset[key] = profile[key];
-    }
-    const pace = readPaceOverride(markdown);
-    if (pace) subset.body = { ...subset.body ?? {}, pace_pct_per_week: pace };
-    return Object.keys(subset).length ? subset : null;
+    const c = await this.getCachedProfile();
+    return c.reviewSubset;
+  }
+  async reviewProfileInfo() {
+    const c = await this.getCachedProfile();
+    return { subset: c.reviewSubset, hash: c.reviewHash };
   }
   /**
-   * Runs scripts/analyze_csv.py. JSON arguments go through temp files in the data dir. A non-zero exit
-   * that still printed JSON (validation errors) resolves with that code; anything else rejects.
+   * Runs scripts/analyze_csv.py. Small JSON arguments are passed inline; large ones go through temp
+   * files in the data dir. A non-zero exit that still printed JSON (validation errors) resolves with
+   * that code; anything else rejects.
    */
   async runScript(args, jsonArgs = []) {
     const scriptPath = path.join(this.pluginRoot, "scripts", "analyze_csv.py");
@@ -591,11 +728,16 @@ var WorkbenchStore = class {
     try {
       for (const [flag, value, at] of jsonArgs) {
         if (value == null) continue;
-        await fs.mkdir(this.dataDir, { recursive: true });
-        const tmp = path.join(this.dataDir, `.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}.json`);
-        await fs.writeFile(tmp, JSON.stringify(value), "utf-8");
-        temps.push(tmp);
-        full.push(flag, at ? `@${tmp}` : tmp);
+        const serialized = JSON.stringify(value);
+        if (Buffer.byteLength(serialized, "utf-8") <= INLINE_JSON_ARG_MAX_BYTES) {
+          full.push(flag, serialized);
+        } else {
+          await fs.mkdir(this.dataDir, { recursive: true });
+          const tmp = path.join(this.dataDir, `.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}.json`);
+          await fs.writeFile(tmp, serialized, "utf-8");
+          temps.push(tmp);
+          full.push(flag, at ? `@${tmp}` : tmp);
+        }
       }
       try {
         const py = await resolvePython();
@@ -637,21 +779,47 @@ var WorkbenchStore = class {
     return json;
   }
   async patchDatasetMeta(datasetId, patch) {
-    const state = await this.readState();
-    const meta = state.datasets.find((d) => d.id === datasetId);
-    if (!meta) return;
-    Object.assign(meta, patch);
-    await this.writeState(state);
+    await this.updateState((state) => {
+      const meta = state.datasets.find((d) => d.id === datasetId);
+      if (!meta) return;
+      Object.assign(meta, patch);
+    });
+  }
+  async historyDirSignature() {
+    let entries;
+    try {
+      entries = await fs.readdir(this.historyDir);
+    } catch (err) {
+      if (err?.code === "ENOENT") return "empty";
+      throw err;
+    }
+    const jsonFiles = entries.filter((name) => name.endsWith(".json")).sort();
+    if (jsonFiles.length === 0) return "empty";
+    const stats = await Promise.all(
+      jsonFiles.map(async (name) => {
+        const st = await this.statFile(path.join(this.historyDir, name));
+        return `${name}:${st?.mtimeNs ?? -1n}:${st?.size ?? -1n}`;
+      })
+    );
+    return stats.join("|");
   }
   /** The `monthly_review` of a dataset's month, from history files (no CSV re-analysis, nothing written). */
   async readReview(meta) {
     if (!meta?.month) return null;
     try {
+      const [sig, revProf] = await Promise.all([this.historyDirSignature(), this.reviewProfileInfo()]);
+      const cacheKey = `${meta.month}::${this.lang}::${revProf.hash}::${sig}`;
+      if (this.reviewCache.has(cacheKey)) {
+        const cached = this.reviewCache.get(cacheKey) ?? null;
+        return cached ? structuredClone(cached) : null;
+      }
       const { json } = await this.runScript(
         ["--history-dir", this.historyDir, "--review-month", meta.month],
-        [["--review-profile-json", await this.reviewProfile()]]
+        [["--review-profile-json", revProf.subset]]
       );
-      return json.monthly_review ?? null;
+      const review = json.monthly_review ?? null;
+      setBoundedCache(this.reviewCache, cacheKey, review ? structuredClone(review) : null, MAX_REVIEW_CACHE);
+      return review;
     } catch (err) {
       console.error("[fitnmeal] monthly review failed:", err);
       return null;
@@ -659,11 +827,13 @@ var WorkbenchStore = class {
   }
   /** Re-runs a dataset's CSV with history writing (optionally forced) and records the outcome on its meta. */
   async writeDatasetHistory(datasetId, force) {
-    const csvPath = path.join(this.datasetsDir, `${datasetId}.csv`);
-    if (!existsSync(csvPath)) throw new Error(t2("\uC6CC\uD06C\uBCA4\uCE58\uC5D0 \uC800\uC7A5\uB41C CSV \uC0AC\uBCF8\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. CSV\uB97C \uB2E4\uC2DC \uBD88\uB7EC\uC640 \uC8FC\uC138\uC694.", "The workbench has no saved copy of this CSV. Load the CSV again."));
-    const review = takeReview(await this.runAnalyzer(csvPath, { force }));
-    await this.patchDatasetMeta(datasetId, reviewMeta(review));
-    return review;
+    return this.runExclusive(async () => {
+      const csvPath = path.join(this.datasetsDir, `${datasetId}.csv`);
+      if (!existsSync(csvPath)) throw new Error(t2("\uC6CC\uD06C\uBCA4\uCE58\uC5D0 \uC800\uC7A5\uB41C CSV \uC0AC\uBCF8\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. CSV\uB97C \uB2E4\uC2DC \uBD88\uB7EC\uC640 \uC8FC\uC138\uC694.", "The workbench has no saved copy of this CSV. Load the CSV again."));
+      const review = takeReview(await this.runAnalyzer(csvPath, { force }));
+      await this.patchDatasetMeta(datasetId, reviewMeta(review));
+      return review;
+    });
   }
   /** Datasets loaded before the review loop have no `month`: save their snapshots once, oldest first,
    *  so past months show up in trends. A shorter CSV never replaces a longer stored month. */
@@ -682,29 +852,35 @@ var WorkbenchStore = class {
   }
   /** Saves commitments from an insight as `proposed`; the user accepts them in the workbench. */
   async proposeCommitments(items, sourceMonth) {
-    const { json } = await this.runScript(
-      ["--history-dir", this.historyDir, "--commit-status", "proposed", "--commit-month", sourceMonth],
-      [["--commit", items, true]]
-    );
-    return {
-      added: Array.isArray(json.added) ? json.added : [],
-      errors: Array.isArray(json.errors) ? json.errors : []
-    };
+    return this.runExclusive(async () => {
+      const { json } = await this.runScript(
+        ["--history-dir", this.historyDir, "--commit-status", "proposed", "--commit-month", sourceMonth],
+        [["--commit", items, true]]
+      );
+      return {
+        added: Array.isArray(json.added) ? json.added : [],
+        errors: Array.isArray(json.errors) ? json.errors : []
+      };
+    });
   }
   /** "약속으로 담기" on a coach pick: Python picks the default target and title (monthly_review.default_target). */
   async adoptSuggestion(metric, sourceMonth, reason) {
-    const args = ["--history-dir", this.historyDir, "--adopt", metric, "--commit-month", sourceMonth];
-    if (reason) args.push("--adopt-reason", reason);
-    const { json } = await this.runScript(args, [["--review-profile-json", await this.reviewProfile()]]);
-    return {
-      added: Array.isArray(json.added) ? json.added : [],
-      errors: Array.isArray(json.errors) ? json.errors : []
-    };
+    return this.runExclusive(async () => {
+      const args = ["--history-dir", this.historyDir, "--adopt", metric, "--commit-month", sourceMonth];
+      if (reason) args.push("--adopt-reason", reason);
+      const { json } = await this.runScript(args, [["--review-profile-json", await this.reviewProfile()]]);
+      return {
+        added: Array.isArray(json.added) ? json.added : [],
+        errors: Array.isArray(json.errors) ? json.errors : []
+      };
+    });
   }
   async updateCommitment(update) {
-    const { code, json } = await this.runScript(["--history-dir", this.historyDir], [["--update-commitment", update, true]]);
-    if (code !== 0) throw new Error(typeof json.error === "string" ? json.error : t2("\uC57D\uC18D\uC744 \uBC14\uAFB8\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", "Couldn't change the commitment."));
-    return json.updated;
+    return this.runExclusive(async () => {
+      const { code, json } = await this.runScript(["--history-dir", this.historyDir], [["--update-commitment", update, true]]);
+      if (code !== 0) throw new Error(typeof json.error === "string" ? json.error : t2("\uC57D\uC18D\uC744 \uBC14\uAFB8\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", "Couldn't change the commitment."));
+      return json.updated;
+    });
   }
   async historyReport(months, metrics) {
     const args = ["--history-dir", this.historyDir, "--history-report"];
@@ -726,75 +902,98 @@ var WorkbenchStore = class {
   }
   /** "기록 초기화": moves history/ aside (never deletes it) so the loop starts fresh. */
   async resetHistory() {
-    if (!existsSync(this.historyDir)) return null;
-    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
-    const backup = `${this.historyDir}.reset-${stamp}`;
-    await fs.rename(this.historyDir, backup);
-    return backup;
+    return this.runExclusive(async () => {
+      if (!existsSync(this.historyDir)) return null;
+      const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+      const backup = `${this.historyDir}.reset-${stamp}`;
+      await fs.rename(this.historyDir, backup);
+      this.reviewCache.clear();
+      return backup;
+    });
   }
   async loadCsvText(filename, csvText) {
-    await this.ensureInitialized();
-    const normalized = csvText.replace(/^\uFEFF/, "");
-    if (!SECTION_MARKER_RE.test(normalized)) {
-      throw new Error(
-        t2(
-          "\uC720\uD6A8\uD55C Fit&Meal CSV \uD615\uC2DD\uC774 \uC544\uB2D9\uB2C8\uB2E4. [\uC6B4\uB3D9], [\uC2DD\uB2E8], [\uCCB4\uC911], [\uC77C\uC77C\uD53C\uB4DC\uBC31] \uC139\uC158 \uD5E4\uB354 \uC911 \uD558\uB098 \uC774\uC0C1\uC774 \uD3EC\uD568\uB418\uC5B4\uC57C \uD569\uB2C8\uB2E4.",
-          "Not a valid Fit&Meal CSV. It needs at least one of the section headers [\uC6B4\uB3D9], [\uC2DD\uB2E8], [\uCCB4\uC911] or [\uC77C\uC77C\uD53C\uB4DC\uBC31]."
-        )
-      );
-    }
-    const safeBase = path.basename(filename || "dataset.csv").replace(/[^\w.\-가-힣]/g, "_");
-    const id = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
-    const csvPath = path.join(this.datasetsDir, `${id}.csv`);
-    const summaryPath = path.join(this.datasetsDir, `${id}.summary.json`);
-    await fs.writeFile(csvPath, normalized, "utf-8");
-    let analysis;
-    try {
-      analysis = await this.runAnalyzer(csvPath, {});
-    } catch (err) {
-      await fs.rm(csvPath, { force: true });
-      throw err;
-    }
-    const review = takeReview(analysis);
-    analysis.source_file = safeBase;
-    await fs.writeFile(summaryPath, JSON.stringify(analysis, null, 2), "utf-8");
-    const metadata = analysis.metadata ?? {};
-    const workout = analysis.workout ?? {};
-    const mealOverall = analysis.meal?.overall ?? {};
-    const weight = analysis.weight ?? {};
-    const meta = {
-      id,
-      filename: safeBase,
-      period: metadata.period || t2("\uAE30\uAC04 \uBBF8\uAE30\uC7AC", "period not stated"),
-      loadedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      workoutSessions: Number(workout.total_clean_sessions ?? 0),
-      mealCount: Number(mealOverall.meal_count ?? 0),
-      weightCount: Number(weight.count ?? 0),
-      ...reviewMeta(review)
-    };
-    const state = await this.readState();
-    const all = [meta, ...state.datasets];
-    state.datasets = all.slice(0, MAX_DATASETS);
-    state.activeDatasetId = meta.id;
-    state.overviewMode = "glance";
-    await this.writeState(state);
-    await Promise.all(all.slice(MAX_DATASETS).map((d) => this.removeDatasetFiles(d.id)));
-    return { meta, analysis, review };
+    return this.runExclusive(async () => {
+      await this.ensureInitialized();
+      const normalized = csvText.replace(/^\uFEFF/, "");
+      if (!SECTION_MARKER_RE.test(normalized)) {
+        throw new Error(
+          t2(
+            "\uC720\uD6A8\uD55C Fit&Meal CSV \uD615\uC2DD\uC774 \uC544\uB2D9\uB2C8\uB2E4. [\uC6B4\uB3D9], [\uC2DD\uB2E8], [\uCCB4\uC911], [\uC77C\uC77C\uD53C\uB4DC\uBC31] \uC139\uC158 \uD5E4\uB354 \uC911 \uD558\uB098 \uC774\uC0C1\uC774 \uD3EC\uD568\uB418\uC5B4\uC57C \uD569\uB2C8\uB2E4.",
+            "Not a valid Fit&Meal CSV. It needs at least one of the section headers [\uC6B4\uB3D9], [\uC2DD\uB2E8], [\uCCB4\uC911] or [\uC77C\uC77C\uD53C\uB4DC\uBC31]."
+          )
+        );
+      }
+      const safeBase = path.basename(filename || "dataset.csv").replace(/[^\w.\-가-힣]/g, "_");
+      const id = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+      const csvPath = path.join(this.datasetsDir, `${id}.csv`);
+      const summaryPath = path.join(this.datasetsDir, `${id}.summary.json`);
+      await this.writeFileAtomic(csvPath, normalized);
+      let analysis;
+      try {
+        analysis = await this.runAnalyzer(csvPath, {});
+      } catch (err) {
+        await fs.rm(csvPath, { force: true });
+        throw err;
+      }
+      const review = takeReview(analysis);
+      analysis.source_file = safeBase;
+      await this.writeFileAtomic(summaryPath, JSON.stringify(analysis, null, 2));
+      const summaryStat = await this.statFile(summaryPath);
+      if (summaryStat) {
+        setBoundedCache(
+          this.analysisCache,
+          id,
+          {
+            mtimeNs: summaryStat.mtimeNs,
+            size: summaryStat.size,
+            full: analysis,
+            compact: compactAnalysisForUi(analysis)
+          },
+          MAX_DATASETS
+        );
+      }
+      const metadata = analysis.metadata ?? {};
+      const workout = analysis.workout ?? {};
+      const mealOverall = analysis.meal?.overall ?? {};
+      const weight = analysis.weight ?? {};
+      const meta = {
+        id,
+        filename: safeBase,
+        period: metadata.period || t2("\uAE30\uAC04 \uBBF8\uAE30\uC7AC", "period not stated"),
+        loadedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        workoutSessions: Number(workout.total_clean_sessions ?? 0),
+        mealCount: Number(mealOverall.meal_count ?? 0),
+        weightCount: Number(weight.count ?? 0),
+        ...reviewMeta(review)
+      };
+      const state = await this.readState();
+      const all = [meta, ...state.datasets];
+      state.datasets = all.slice(0, MAX_DATASETS);
+      state.activeDatasetId = meta.id;
+      state.overviewMode = "glance";
+      await this.writeState(state);
+      await Promise.all(all.slice(MAX_DATASETS).map((d) => this.removeDatasetFiles(d.id)));
+      return { meta, analysis, review };
+    });
   }
   /** Removes a dataset from the list and deletes its stored CSV copy, summary and briefing.
    *  When it was the active one, the most recent remaining dataset becomes active. */
   async deleteDataset(datasetId) {
-    const state = await this.readState();
-    if (!state.datasets.some((d) => d.id === datasetId)) return false;
-    state.datasets = state.datasets.filter((d) => d.id !== datasetId);
-    if (state.activeDatasetId === datasetId) {
-      state.activeDatasetId = state.datasets[0]?.id ?? null;
-    }
-    await this.writeState(state);
-    await this.removeDatasetFiles(datasetId);
-    return true;
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      if (!state.datasets.some((d) => d.id === datasetId)) return false;
+      state.datasets = state.datasets.filter((d) => d.id !== datasetId);
+      if (state.activeDatasetId === datasetId) {
+        state.activeDatasetId = state.datasets[0]?.id ?? null;
+      }
+      await this.writeState(state);
+      await this.removeDatasetFiles(datasetId);
+      return true;
+    });
   }
   async removeDatasetFiles(datasetId) {
+    this.analysisCache.delete(datasetId);
+    this.briefingCache.delete(datasetId);
     await Promise.all(
       ["csv", "summary.json", "briefing.json"].map(
         (ext) => fs.rm(path.join(this.datasetsDir, `${datasetId}.${ext}`), { force: true })
@@ -804,62 +1003,133 @@ var WorkbenchStore = class {
   /** Deletes stored files of datasets no longer in the list (left behind by versions that dropped
    *  datasets past the cap without cleaning up). Run once at startup, before any CSV load is in flight. */
   async pruneOrphanDatasetFiles() {
-    const state = await this.readState();
-    const known = new Set(state.datasets.map((d) => d.id));
-    const entries = await fs.readdir(this.datasetsDir);
-    const orphans = entries.filter((name) => {
-      const m = DATASET_FILE_RE.exec(name);
-      return m !== null && !known.has(m[1]);
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const known = new Set(state.datasets.map((d) => d.id));
+      const entries = await fs.readdir(this.datasetsDir);
+      const orphans = entries.filter((name) => {
+        const m = DATASET_FILE_RE.exec(name);
+        return m !== null && !known.has(m[1]);
+      });
+      await Promise.all(orphans.map((name) => fs.rm(path.join(this.datasetsDir, name), { force: true })));
+      return orphans.length;
     });
-    await Promise.all(orphans.map((name) => fs.rm(path.join(this.datasetsDir, name), { force: true })));
-    return orphans.length;
   }
-  async readAnalysis(datasetId) {
+  async loadAnalysisEntry(datasetId) {
     if (!datasetId) return null;
     const summaryPath = path.join(this.datasetsDir, `${datasetId}.summary.json`);
-    if (!existsSync(summaryPath)) return null;
+    const [st, { hash }] = await Promise.all([this.statFile(summaryPath), this.analysisProfile()]);
+    if (!st) {
+      this.analysisCache.delete(datasetId);
+      return null;
+    }
+    const isFresh = (data, targetHash, targetLang) => Number(data.schema_version ?? 1) >= ANALYSIS_SCHEMA && (data.lang ?? "ko") === targetLang && (data.profile_hash ?? "none") === targetHash;
+    const cached = this.analysisCache.get(datasetId);
+    if (cached && cached.mtimeNs === st.mtimeNs && cached.size === st.size && isFresh(cached.full, hash, this.lang)) {
+      return cached;
+    }
     const raw = await fs.readFile(summaryPath, "utf-8");
     const parsed = JSON.parse(raw);
-    const { hash } = await this.analysisProfile();
-    if (Number(parsed.schema_version ?? 1) < ANALYSIS_SCHEMA || (parsed.lang ?? "ko") !== this.lang || (parsed.profile_hash ?? "none") !== hash) {
+    if (!isFresh(parsed, hash, this.lang)) {
       const csvPath = path.join(this.datasetsDir, `${datasetId}.csv`);
       if (existsSync(csvPath)) {
-        try {
-          const upgraded = await this.runAnalyzer(csvPath);
-          if (typeof parsed.source_file === "string" && parsed.source_file) {
-            upgraded.source_file = parsed.source_file;
+        return this.runExclusive(async () => {
+          const [curSt, { hash: curHash }] = await Promise.all([this.statFile(summaryPath), this.analysisProfile()]);
+          if (!curSt) {
+            this.analysisCache.delete(datasetId);
+            return null;
           }
-          await fs.writeFile(summaryPath, JSON.stringify(upgraded, null, 2), "utf-8");
-          return upgraded;
-        } catch {
-          return parsed;
-        }
+          const curCached = this.analysisCache.get(datasetId);
+          if (curCached && curCached.mtimeNs === curSt.mtimeNs && curCached.size === curSt.size && isFresh(curCached.full, curHash, this.lang)) {
+            return curCached;
+          }
+          try {
+            const upgraded = await this.runAnalyzer(csvPath);
+            if (typeof parsed.source_file === "string" && parsed.source_file) {
+              upgraded.source_file = parsed.source_file;
+            }
+            await this.writeFileAtomic(summaryPath, JSON.stringify(upgraded, null, 2));
+            const upgradedSt = await this.statFile(summaryPath);
+            const entry2 = {
+              mtimeNs: upgradedSt?.mtimeNs ?? curSt.mtimeNs,
+              size: upgradedSt?.size ?? curSt.size,
+              full: upgraded,
+              compact: compactAnalysisForUi(upgraded)
+            };
+            if (upgradedSt) setBoundedCache(this.analysisCache, datasetId, entry2, MAX_DATASETS);
+            return entry2;
+          } catch {
+            return {
+              mtimeNs: curSt.mtimeNs,
+              size: curSt.size,
+              full: parsed,
+              compact: compactAnalysisForUi(parsed)
+            };
+          }
+        });
       }
+      return {
+        mtimeNs: st.mtimeNs,
+        size: st.size,
+        full: parsed,
+        compact: compactAnalysisForUi(parsed)
+      };
     }
-    return parsed;
+    const entry = {
+      mtimeNs: st.mtimeNs,
+      size: st.size,
+      full: parsed,
+      compact: compactAnalysisForUi(parsed)
+    };
+    setBoundedCache(this.analysisCache, datasetId, entry, MAX_DATASETS);
+    return entry;
+  }
+  async readAnalysis(datasetId) {
+    const entry = await this.loadAnalysisEntry(datasetId);
+    return entry ? entry.full : null;
+  }
+  async readCompactAnalysis(datasetId) {
+    const entry = await this.loadAnalysisEntry(datasetId);
+    return entry ? entry.compact : null;
   }
   async readBriefing(datasetId) {
     if (!datasetId) return null;
     const briefingPath = path.join(this.datasetsDir, `${datasetId}.briefing.json`);
-    if (!existsSync(briefingPath)) return null;
+    const st = await this.statFile(briefingPath);
+    if (!st) {
+      this.briefingCache.delete(datasetId);
+      return null;
+    }
+    const cached = this.briefingCache.get(datasetId);
+    if (cached && cached.mtimeNs === st.mtimeNs && cached.size === st.size) {
+      return cached.briefing;
+    }
     try {
       const raw = await fs.readFile(briefingPath, "utf-8");
-      return JSON.parse(raw);
+      const briefing = JSON.parse(raw);
+      setBoundedCache(this.briefingCache, datasetId, { mtimeNs: st.mtimeNs, size: st.size, briefing }, MAX_DATASETS);
+      return briefing;
     } catch {
       return null;
     }
   }
   async writeBriefing(datasetId, views, glance) {
-    await this.ensureInitialized();
-    const briefing = {
-      datasetId,
-      generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      ...glance ? { glance } : {},
-      views
-    };
-    const briefingPath = path.join(this.datasetsDir, `${datasetId}.briefing.json`);
-    await fs.writeFile(briefingPath, JSON.stringify(briefing, null, 2), "utf-8");
-    return briefing;
+    return this.runExclusive(async () => {
+      await this.ensureInitialized();
+      const briefing = {
+        datasetId,
+        generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        ...glance ? { glance } : {},
+        views
+      };
+      const briefingPath = path.join(this.datasetsDir, `${datasetId}.briefing.json`);
+      await this.writeFileAtomic(briefingPath, JSON.stringify(briefing, null, 2));
+      const st = await this.statFile(briefingPath);
+      if (st) {
+        setBoundedCache(this.briefingCache, datasetId, { mtimeNs: st.mtimeNs, size: st.size, briefing }, MAX_DATASETS);
+      }
+      return briefing;
+    });
   }
   async findPresets() {
     let localCsvName = null;
@@ -873,20 +1143,27 @@ var WorkbenchStore = class {
     return { localCsvName };
   }
   async buildUiPayload(preferredTab) {
-    const state = await this.readState();
-    const profileInfo = await this.readProfileParsed();
-    const profileMarkdown = profileInfo.markdown;
-    const presets = await this.findPresets();
+    let state = await this.readState();
     let activeMeta = state.datasets.find((d) => d.id === state.activeDatasetId) ?? null;
     if (!activeMeta && state.datasets.length > 0) {
-      activeMeta = state.datasets[0];
-      state.activeDatasetId = activeMeta.id;
-      await this.writeState(state);
+      const updated = await this.updateState((s) => {
+        const existing = s.datasets.find((d) => d.id === s.activeDatasetId) ?? null;
+        if (!existing && s.datasets.length > 0) {
+          s.activeDatasetId = s.datasets[0].id;
+        }
+        return s.datasets.find((d) => d.id === s.activeDatasetId) ?? null;
+      });
+      state = updated.state;
+      activeMeta = updated.result;
     }
-    const analysis = activeMeta ? await this.readAnalysis(activeMeta.id) : null;
-    const compactAnalysis = analysis ? compactAnalysisForUi(analysis) : null;
-    const briefing = activeMeta ? await this.readBriefing(activeMeta.id) : null;
-    const review = await this.readReview(activeMeta);
+    const [profileInfo, presets, compactAnalysis, briefing, review] = await Promise.all([
+      this.readProfileParsed(),
+      this.findPresets(),
+      activeMeta ? this.readCompactAnalysis(activeMeta.id) : Promise.resolve(null),
+      activeMeta ? this.readBriefing(activeMeta.id) : Promise.resolve(null),
+      this.readReview(activeMeta)
+    ]);
+    const profileMarkdown = profileInfo.markdown;
     return {
       activeDataset: activeMeta,
       datasets: state.datasets,
@@ -998,10 +1275,17 @@ function compactAnalysisForUi(analysis) {
   }
   return cloned;
 }
+var appHtmlCache = null;
 async function readAppHtml(pluginRoot) {
   const overridePath = process.env.FITNMEAL_APP_HTML;
   const target = overridePath ? path.resolve(overridePath) : path.join(pluginRoot, "mcp-app", "dist", "index.html");
-  return fs.readFile(target, "utf-8");
+  const st = await fs.stat(target, { bigint: true });
+  if (appHtmlCache && appHtmlCache.target === target && appHtmlCache.mtimeNs === st.mtimeNs && appHtmlCache.size === st.size) {
+    return appHtmlCache.text;
+  }
+  const text = await fs.readFile(target, "utf-8");
+  appHtmlCache = { target, mtimeNs: st.mtimeNs, size: st.size, text };
+  return text;
 }
 function makeTextSummary(payload) {
   const active = payload.activeDataset;
@@ -1082,11 +1366,12 @@ async function main() {
     },
     async (args) => {
       if (args.datasetId) {
-        const state = await store.readState();
-        if (state.datasets.some((d) => d.id === args.datasetId)) {
-          state.activeDatasetId = args.datasetId;
-          await store.writeState(state);
-        }
+        const targetId = args.datasetId;
+        await store.updateState((state) => {
+          if (state.datasets.some((d) => d.id === targetId)) {
+            state.activeDatasetId = targetId;
+          }
+        });
       }
       const payload = await store.buildUiPayload(args.tab);
       return {
@@ -1159,12 +1444,14 @@ async function main() {
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async ({ datasetId }) => {
-      const state = await store.readState();
-      if (!state.datasets.some((d) => d.id === datasetId)) {
+      const { result: found } = await store.updateState((state) => {
+        if (!state.datasets.some((d) => d.id === datasetId)) return false;
+        state.activeDatasetId = datasetId;
+        return true;
+      });
+      if (!found) {
         return { isError: true, content: [{ type: "text", text: t2("\uD574\uB2F9 \uB370\uC774\uD130\uC14B\uC744 \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4.", "Dataset not found.") }] };
       }
-      state.activeDatasetId = datasetId;
-      await store.writeState(state);
       const payload = await store.buildUiPayload("overview");
       return {
         content: [{ type: "text", text: makeTextSummary(payload) }],
@@ -1234,24 +1521,24 @@ async function main() {
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async (args) => {
-      const state = await store.readState();
-      if (args.theme) state.theme = args.theme;
-      if (args.briefingModel) {
-        state.briefingModel = args.briefingModel;
-        state.autoAiBriefing = args.briefingModel !== "off";
-      } else if (typeof args.autoAiBriefing === "boolean") {
-        state.autoAiBriefing = args.autoAiBriefing;
-        state.briefingModel = args.autoAiBriefing ? state.briefingModel === "off" ? "flash" : state.briefingModel : "off";
-      }
-      if (args.briefingEffort) {
-        state.briefingEffort = args.briefingEffort;
-      }
-      if (args.sidebar) {
-        state.sidebar = args.sidebar;
-      }
-      if (args.overviewMode) state.overviewMode = args.overviewMode;
-      if (args.detailTab) state.detailTab = args.detailTab;
-      await store.writeState(state);
+      const { state } = await store.updateState((s) => {
+        if (args.theme) s.theme = args.theme;
+        if (args.briefingModel) {
+          s.briefingModel = args.briefingModel;
+          s.autoAiBriefing = args.briefingModel !== "off";
+        } else if (typeof args.autoAiBriefing === "boolean") {
+          s.autoAiBriefing = args.autoAiBriefing;
+          s.briefingModel = args.autoAiBriefing ? s.briefingModel === "off" ? "flash" : s.briefingModel : "off";
+        }
+        if (args.briefingEffort) {
+          s.briefingEffort = args.briefingEffort;
+        }
+        if (args.sidebar) {
+          s.sidebar = args.sidebar;
+        }
+        if (args.overviewMode) s.overviewMode = args.overviewMode;
+        if (args.detailTab) s.detailTab = args.detailTab;
+      });
       return {
         content: [{ type: "text", text: t2("\uD658\uACBD\uC124\uC815\uC774 \uC800\uC7A5\uB418\uC5C8\uC2B5\uB2C8\uB2E4.", "Preferences saved.") }],
         structuredContent: {
@@ -1279,11 +1566,13 @@ async function main() {
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async (args) => {
-      const state = await store.readState();
-      if (args.language) state.language = args.language;
-      if (args.uiLocale) state.uiLocale = args.uiLocale;
-      await store.writeState(state);
-      const payload = await store.buildUiPayload();
+      const payload = await store.runExclusive(async () => {
+        const state = await store.readState();
+        if (args.language) state.language = args.language;
+        if (args.uiLocale) state.uiLocale = args.uiLocale;
+        await store.writeState(state);
+        return store.buildUiPayload();
+      });
       return {
         content: [{ type: "text", text: makeTextSummary(payload) }],
         structuredContent: payload
@@ -1456,6 +1745,27 @@ async function main() {
   );
   registerAppTool(
     server,
+    "fitnmeal_get_insight_ids",
+    {
+      title: "Get Saved Insight IDs",
+      description: "Returns the IDs of saved insights so the UI can check whether a new insight arrived without rebuilding the full workbench payload.",
+      inputSchema: z2.object({}),
+      _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
+    },
+    async () => {
+      const state = await store.readState();
+      const insightIds = state.insights.map((i) => i.id);
+      return {
+        content: [{ type: "text", text: `${insightIds.length}` }],
+        structuredContent: {
+          insightIds,
+          latestId: insightIds[0] ?? null
+        }
+      };
+    }
+  );
+  registerAppTool(
+    server,
     "fitnmeal_delete_insight",
     {
       title: "Delete Saved Insight",
@@ -1464,9 +1774,9 @@ async function main() {
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async ({ insightId }) => {
-      const state = await store.readState();
-      state.insights = state.insights.filter((item) => item.id !== insightId);
-      await store.writeState(state);
+      await store.updateState((state) => {
+        state.insights = state.insights.filter((item) => item.id !== insightId);
+      });
       const payload = await store.buildUiPayload("insights");
       return {
         content: [{ type: "text", text: t2("\uC778\uC0AC\uC774\uD2B8\uAC00 \uC0AD\uC81C\uB418\uC5C8\uC2B5\uB2C8\uB2E4.", "Insight deleted.") }],
@@ -1487,8 +1797,11 @@ async function main() {
     async (args) => {
       const state = await store.readState();
       const activeMeta = state.datasets.find((d) => d.id === state.activeDatasetId) ?? null;
-      const analysis = activeMeta ? await store.readAnalysis(activeMeta.id) : null;
-      const { markdown: profileMarkdown, profile, issues: profileIssues } = await store.readProfileParsed();
+      const [analysis, profileInfo] = await Promise.all([
+        activeMeta ? store.readAnalysis(activeMeta.id) : Promise.resolve(null),
+        store.readProfileParsed()
+      ]);
+      const { markdown: profileMarkdown, profile, issues: profileIssues } = profileInfo;
       if (!activeMeta || !analysis) {
         return {
           content: [
@@ -1510,6 +1823,11 @@ async function main() {
           ]
         };
       }
+      const [briefing, monthlyReview, metricCatalog] = await Promise.all([
+        store.readBriefing(activeMeta.id),
+        store.readReview(activeMeta),
+        store.metricCatalog()
+      ]);
       return {
         content: [
           {
@@ -1518,7 +1836,7 @@ async function main() {
               {
                 hasActiveDataset: true,
                 workbenchLanguage: store.lang,
-                hasBriefing: Boolean(await store.readBriefing(activeMeta.id)),
+                hasBriefing: Boolean(briefing),
                 requestedPersona: args.persona ?? null,
                 requestedFocusAreas: args.focusAreas ?? [],
                 activeDataset: activeMeta,
@@ -1526,8 +1844,8 @@ async function main() {
                 profile,
                 profileIssues,
                 analysis,
-                monthlyReview: await store.readReview(activeMeta),
-                metricCatalog: await store.metricCatalog(),
+                monthlyReview,
+                metricCatalog,
                 recentInsights: state.insights.slice(0, 5).map((i) => ({
                   id: i.id,
                   persona: i.persona,
@@ -1563,58 +1881,61 @@ async function main() {
       })
     },
     async (args) => {
-      const state = await store.readState();
-      const activeMeta = state.datasets.find((d) => d.id === state.activeDatasetId) ?? null;
-      const snippet = args.contextSnippet?.trim() || `[${args.persona}] ${args.title}
+      return store.runExclusive(async () => {
+        const state = await store.readState();
+        const activeMeta = state.datasets.find((d) => d.id === state.activeDatasetId) ?? null;
+        const snippet = args.contextSnippet?.trim() || `[${args.persona}] ${args.title}
 ${t2("\uC694\uC57D", "Summary")}: ${args.summary}
 ${t2("\uD575\uC2EC", "Key points")}:
 ${args.highlights.map((h) => `- ${h}`).join("\n")}`;
-      const item = {
-        id: `ins-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
-        datasetId: activeMeta?.id ?? null,
-        datasetFilename: activeMeta?.filename ?? null,
-        persona: args.persona,
-        title: args.title,
-        summary: args.summary,
-        highlights: args.highlights,
-        markdown: args.markdown,
-        followUpQuestions: args.followUpQuestions,
-        contextSnippet: snippet,
-        createdAt: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      state.insights = [item, ...state.insights].slice(0, 20);
-      await store.writeState(state);
-      const notes = [];
-      if (args.commitments?.length) {
-        const review = await store.readReview(activeMeta);
-        if (!activeMeta?.month || !review || review.error) {
-          notes.push("The active dataset has no monthly record, so the commitment proposals weren't saved.");
-        } else if (review.is_latest_month === false) {
-          const latest = review.history_months?.at(-1);
-          notes.push(`Commitment proposals are only saved from the latest month's data (${latest}); these weren't saved.`);
-        } else {
-          const items = args.commitments.map((c) => ({ ...c, persona: args.persona, insightId: item.id }));
-          const { added, errors } = await store.proposeCommitments(items, activeMeta.month);
-          if (added.length) {
-            notes.push(`Saved ${added.length} commitment proposal(s); the user picks which to keep in the workbench.`);
-          }
-          for (const e of errors) {
-            const idx = typeof e.index === "number" ? ` #${e.index + 1}` : "";
-            notes.push(`Commitment proposal${idx} rejected: ${String(e.error)}`);
+        const item = {
+          id: `ins-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+          datasetId: activeMeta?.id ?? null,
+          datasetFilename: activeMeta?.filename ?? null,
+          persona: args.persona,
+          title: args.title,
+          summary: args.summary,
+          highlights: args.highlights,
+          markdown: args.markdown,
+          followUpQuestions: args.followUpQuestions,
+          contextSnippet: snippet,
+          createdAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        const notes = [];
+        if (args.commitments?.length) {
+          const review = await store.readReview(activeMeta);
+          if (!activeMeta?.month || !review || review.error) {
+            notes.push("The active dataset has no monthly record, so the commitment proposals weren't saved.");
+          } else if (review.is_latest_month === false) {
+            const latest = review.history_months?.at(-1);
+            notes.push(`Commitment proposals are only saved from the latest month's data (${latest}); these weren't saved.`);
+          } else {
+            const items = args.commitments.map((c) => ({ ...c, persona: args.persona, insightId: item.id }));
+            const { added, errors } = await store.proposeCommitments(items, activeMeta.month);
+            if (added.length) {
+              notes.push(`Saved ${added.length} commitment proposal(s); the user picks which to keep in the workbench.`);
+            }
+            for (const e of errors) {
+              const idx = typeof e.index === "number" ? ` #${e.index + 1}` : "";
+              notes.push(`Commitment proposal${idx} rejected: ${String(e.error)}`);
+            }
           }
         }
-      }
-      return {
-        content: [
-          {
-            type: "text",
-            text: [
-              `Insight '${item.title}' saved to the workbench (id: ${item.id}). Call open_fitnmeal_workbench(tab="insights") to update the side panel right away.`,
-              ...notes
-            ].join("\n")
-          }
-        ]
-      };
+        const latestState = await store.readState();
+        latestState.insights = [item, ...latestState.insights].slice(0, 20);
+        await store.writeState(latestState);
+        return {
+          content: [
+            {
+              type: "text",
+              text: [
+                `Insight '${item.title}' saved to the workbench (id: ${item.id}). Call open_fitnmeal_workbench(tab="insights") to update the side panel right away.`,
+                ...notes
+              ].join("\n")
+            }
+          ]
+        };
+      });
     }
   );
   server.registerTool(
@@ -1652,47 +1973,49 @@ ${args.highlights.map((h) => `- ${h}`).join("\n")}`;
       })
     },
     async (args) => {
-      const state = await store.readState();
-      const targetId = args.datasetId || state.activeDatasetId;
-      if (!targetId) {
-        return {
-          isError: true,
-          content: [{ type: "text", text: "There's no active dataset, so the briefing can't be saved." }]
+      return store.runExclusive(async () => {
+        const state = await store.readState();
+        const targetId = args.datasetId || state.activeDatasetId;
+        if (!targetId) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: "There's no active dataset, so the briefing can't be saved." }]
+          };
+        }
+        const ignored = [];
+        const clean = (view, story) => {
+          if (!story.explain) return story;
+          const allowed = EXPLAIN_KEYS[view];
+          const explain = Object.fromEntries(
+            Object.entries(story.explain).filter(([k]) => {
+              if (allowed.includes(k)) return true;
+              ignored.push(`${view}.${k}`);
+              return false;
+            })
+          );
+          return { ...story, explain };
         };
-      }
-      const ignored = [];
-      const clean = (view, story) => {
-        if (!story.explain) return story;
-        const allowed = EXPLAIN_KEYS[view];
-        const explain = Object.fromEntries(
-          Object.entries(story.explain).filter(([k]) => {
-            if (allowed.includes(k)) return true;
-            ignored.push(`${view}.${k}`);
-            return false;
-          })
-        );
-        return { ...story, explain };
-      };
-      const saved = await store.writeBriefing(
-        targetId,
-        {
-          comprehensive: clean("comprehensive", args.comprehensive),
-          workout: clean("workout", args.workout),
-          diet: clean("diet", args.diet)
-        },
-        args.glance
-      );
-      return {
-        content: [
+        const saved = await store.writeBriefing(
+          targetId,
           {
-            type: "text",
-            text: [
-              `AI briefing saved for dataset ${saved.datasetId}. The workbench UI updates automatically.`,
-              ignored.length ? `Unknown explain keys were ignored: ${ignored.join(", ")}` : ""
-            ].filter(Boolean).join("\n")
-          }
-        ]
-      };
+            comprehensive: clean("comprehensive", args.comprehensive),
+            workout: clean("workout", args.workout),
+            diet: clean("diet", args.diet)
+          },
+          args.glance
+        );
+        return {
+          content: [
+            {
+              type: "text",
+              text: [
+                `AI briefing saved for dataset ${saved.datasetId}. The workbench UI updates automatically.`,
+                ignored.length ? `Unknown explain keys were ignored: ${ignored.join(", ")}` : ""
+              ].filter(Boolean).join("\n")
+            }
+          ]
+        };
+      });
     }
   );
   const transport = new StdioServerTransport();

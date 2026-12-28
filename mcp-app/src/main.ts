@@ -568,11 +568,15 @@ async function pollInsights(): Promise<void> {
   }
   insightPollInFlight = true;
   try {
+    const checkRes = await app.callServerTool({ name: "fitnmeal_get_insight_ids", arguments: {} });
+    const check = checkRes.structuredContent as { insightIds?: string[] } | undefined;
+    if (checkRes.isError || !check || !Array.isArray(check.insightIds) || uiState.awaitingInsightSince === null) return;
+    const known = uiState.knownInsightIds ?? new Set<string>();
+    if (!check.insightIds.some((id) => !known.has(id))) return;
+
     const res = await app.callServerTool({ name: "open_fitnmeal_workbench", arguments: {} });
     const payload = res.structuredContent as WorkbenchPayload | undefined;
     if (res.isError || !payload || uiState.awaitingInsightSince === null) return;
-    const known = uiState.knownInsightIds ?? new Set<string>();
-    if (!(payload.insights ?? []).some((i) => !known.has(i.id))) return;
     const y = window.scrollY;
     applyPayload(payload);
     window.scrollTo(0, y);
@@ -1287,35 +1291,18 @@ function resolveExplain(
 
 function resolveViewStory(
   view: Exclude<OverviewView, "review">,
-  fallback: ViewStoryBundle,
+  buildFallback: () => ViewStoryBundle,
 ): { story: ViewStoryBundle; isAi: boolean } {
   const activeId = uiState.payload?.activeDataset?.id;
   const briefing = uiState.payload?.briefing;
   const aiView = briefing && briefing.datasetId === activeId ? briefing.views?.[view] : undefined;
   if (!aiView) {
-    return { story: fallback, isAi: false };
+    return { story: buildFallback(), isAi: false };
   }
-  return {
-    isAi: true,
-    story: {
-      verdictTone: aiView.verdictTone ?? fallback.verdictTone,
-      verdictHeadline: aiView.verdictHeadline || fallback.verdictHeadline,
-      verdictSubline: aiView.verdictSubline || fallback.verdictSubline,
-      pillars: {
-        strength: aiView.pillars?.strength || fallback.pillars.strength,
-        bottleneck: aiView.pillars?.bottleneck || fallback.pillars.bottleneck,
-        nextFocus: aiView.pillars?.nextFocus || fallback.pillars.nextFocus,
-      },
-      takeaways: {
-        ...fallback.takeaways,
-        ...(aiView.takeaways ?? {}),
-      },
-      conclusions:
-        Array.isArray(aiView.conclusions) && aiView.conclusions.length > 0
-          ? aiView.conclusions
-          : fallback.conclusions,
-    },
-  };
+  if (Array.isArray(aiView.conclusions) && aiView.conclusions.length > 0) {
+    return { isAi: true, story: { conclusions: aiView.conclusions } };
+  }
+  return { isAi: true, story: buildFallback() };
 }
 
 /* ─── 자세히 보기 (docs/workbench.html#detail) ─────────
@@ -1327,7 +1314,7 @@ function renderComprehensiveView(analysis: Record<string, any>): string {
   const timeline = (analysis.timeline ?? []) as TimelineEntry[];
   const allFeedbacks = timeline.filter((t) => Boolean(t.feedback));
   const profile = uiState.payload?.profile as Record<string, any> | undefined;
-  const { story, isAi } = resolveViewStory("comprehensive", buildComprehensiveStory(analysis));
+  const { story, isAi } = resolveViewStory("comprehensive", () => buildComprehensiveStory(analysis));
 
   const hasStepsTrack = timeline.some((t) => (t.activity?.steps ?? t.steps?.count) != null);
   const tlLegend = `
@@ -1500,7 +1487,7 @@ function renderComprehensiveView(analysis: Record<string, any>): string {
 function renderWorkoutView(analysis: Record<string, any>): string {
   const wo = analysis.workout ?? {};
   const profile = uiState.payload?.profile as Record<string, any> | undefined;
-  const { story, isAi } = resolveViewStory("workout", buildWorkoutStory(analysis));
+  const { story, isAi } = resolveViewStory("workout", () => buildWorkoutStory(analysis));
   const range = detailPeriodRange(uiState.payload?.activeDataset?.period, (analysis.timeline ?? []) as Record<string, any>[]);
   const weeks = range
     ? weeklySessionCounts(
@@ -1602,7 +1589,7 @@ function renderWorkoutView(analysis: Record<string, any>): string {
 
 function renderDietView(analysis: Record<string, any>): string {
   const meal = analysis.meal ?? {};
-  const { story, isAi } = resolveViewStory("diet", buildDietStory(analysis));
+  const { story, isAi } = resolveViewStory("diet", () => buildDietStory(analysis));
 
   const balanceHtml = renderDetailSection({
     id: "diet-step-1",

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
@@ -330,6 +331,43 @@ class ProfileValidationError extends Error {
 
 /** analyze_csv.py's SCHEMA_VERSION. Older cached summaries are re-analyzed on read. */
 const ANALYSIS_SCHEMA = 5;
+/** JSON arguments up to this size are passed inline to analyze_csv.py instead of via temp files. */
+const INLINE_JSON_ARG_MAX_BYTES = 4096;
+const MAX_REVIEW_CACHE = 24;
+
+type FileStamp = { mtimeNs: bigint; size: bigint };
+
+interface CachedProfile {
+  mtimeNs: bigint;
+  size: bigint;
+  lang: Lang;
+  markdown: string;
+  profile: CoachingProfile;
+  memos: ProfileMemos;
+  hasFrontmatter: boolean;
+  issues: string[];
+  analysisSubset: Record<string, unknown> | null;
+  analysisHash: string;
+  reviewSubset: JsonObject | null;
+  reviewHash: string;
+}
+
+interface CachedAnalysis {
+  mtimeNs: bigint;
+  size: bigint;
+  full: Record<string, unknown>;
+  compact: Record<string, unknown>;
+}
+
+function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 class WorkbenchStore {
   /** Language of the text the analyzer writes (warnings, review labels). Cached summaries in another language are re-analyzed. */
@@ -345,6 +383,17 @@ class WorkbenchStore {
   /** Pre-6-1 location; migrated once by ensureInitialized(). */
   readonly legacyProfilePath: string;
 
+  private initPromise: Promise<void> | null = null;
+  private readonly inMutation = new AsyncLocalStorage<boolean>();
+  private mutationTail: Promise<void> = Promise.resolve();
+  private stateCache: { mtimeNs: bigint; size: bigint; state: PersistedState } | null = null;
+  private profileCache: CachedProfile | null = null;
+  private profileInFlight: Promise<CachedProfile> | null = null;
+  private profileEpoch = 0;
+  private analysisCache = new Map<string, CachedAnalysis>();
+  private briefingCache = new Map<string, { mtimeNs: bigint; size: bigint; briefing: DatasetBriefing }>();
+  private reviewCache = new Map<string, JsonObject | null>();
+
   constructor(pluginRoot: string, dataDir: string, profilePath: string | null = null) {
     this.pluginRoot = pluginRoot;
     this.dataDir = dataDir;
@@ -355,7 +404,46 @@ class WorkbenchStore {
     this.legacyProfilePath = path.join(dataDir, "profile.md");
   }
 
-  async ensureInitialized(): Promise<void> {
+  runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.inMutation.getStore()) return fn();
+    const run = this.mutationTail.then(() => this.inMutation.run(true, fn));
+    this.mutationTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  async updateState<T>(mutator: (state: PersistedState) => T | Promise<T>): Promise<{ state: PersistedState; result: T }> {
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const result = await mutator(state);
+      await this.writeState(state);
+      return { state, result };
+    });
+  }
+
+  private async statFile(filePath: string): Promise<FileStamp | null> {
+    try {
+      const st = await fs.stat(filePath, { bigint: true });
+      return { mtimeNs: st.mtimeNs, size: st.size };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
+  ensureInitialized(): Promise<void> {
+    if (!this.initPromise) {
+      this.initPromise = this.doEnsureInitialized().catch((err) => {
+        this.initPromise = null;
+        throw err;
+      });
+    }
+    return this.initPromise;
+  }
+
+  private async doEnsureInitialized(): Promise<void> {
     await fs.mkdir(this.datasetsDir, { recursive: true });
     if (!existsSync(this.statePath)) {
       const initial: PersistedState = {
@@ -372,7 +460,7 @@ class WorkbenchStore {
         language: "auto",
         uiLocale: null,
       };
-      await fs.writeFile(this.statePath, JSON.stringify(initial, null, 2), "utf-8");
+      await this.writeFileAtomic(this.statePath, JSON.stringify(initial, null, 2));
     }
     await this.migrateLegacyProfile();
     if (!existsSync(this.profilePath)) {
@@ -389,6 +477,12 @@ class WorkbenchStore {
 
   async readState(): Promise<PersistedState> {
     await this.ensureInitialized();
+    const st = await this.statFile(this.statePath);
+    if (st && this.stateCache && this.stateCache.mtimeNs === st.mtimeNs && this.stateCache.size === st.size) {
+      const cachedState = structuredClone(this.stateCache.state);
+      this.setLang(effectiveLang(cachedState));
+      return cachedState;
+    }
     const raw = await fs.readFile(this.statePath, "utf-8");
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
     const legacyAuto = typeof parsed.autoAiBriefing === "boolean" ? parsed.autoAiBriefing : true;
@@ -417,6 +511,9 @@ class WorkbenchStore {
       language: parsed.language === "ko" || parsed.language === "en" ? parsed.language : "auto",
       uiLocale: typeof parsed.uiLocale === "string" && parsed.uiLocale ? parsed.uiLocale : null,
     };
+    if (st) {
+      this.stateCache = { mtimeNs: st.mtimeNs, size: st.size, state: structuredClone(state) };
+    }
     this.setLang(effectiveLang(state));
     return state;
   }
@@ -431,8 +528,9 @@ class WorkbenchStore {
 
   async writeState(state: PersistedState): Promise<void> {
     this.setLang(effectiveLang(state));
-    await fs.mkdir(this.dataDir, { recursive: true });
-    await fs.writeFile(this.statePath, JSON.stringify(state, null, 2), "utf-8");
+    await this.writeFileAtomic(this.statePath, JSON.stringify(state, null, 2));
+    const st = await this.statFile(this.statePath);
+    this.stateCache = st ? { mtimeNs: st.mtimeNs, size: st.size, state: structuredClone(state) } : null;
   }
 
   /**
@@ -464,14 +562,100 @@ class WorkbenchStore {
 
   private async writeFileAtomic(filePath: string, text: string): Promise<void> {
     await fs.mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.${process.pid}.tmp`;
-    await fs.writeFile(tmp, text, "utf-8");
-    await fs.rename(tmp, filePath);
+    const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    try {
+      await fs.writeFile(tmp, text, "utf-8");
+      await fs.rename(tmp, filePath);
+    } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
+      throw err;
+    }
   }
 
   async readProfile(): Promise<string> {
     await this.ensureInitialized();
     return fs.readFile(this.profilePath, "utf-8");
+  }
+
+  private async getCachedProfile(): Promise<CachedProfile> {
+    await this.ensureInitialized();
+    const st = await this.statFile(this.profilePath);
+    if (
+      st &&
+      this.profileCache &&
+      this.profileCache.mtimeNs === st.mtimeNs &&
+      this.profileCache.size === st.size &&
+      this.profileCache.lang === this.lang
+    ) {
+      return this.profileCache;
+    }
+    if (this.profileInFlight) return this.profileInFlight;
+
+    const epoch = this.profileEpoch;
+    const targetLang = this.lang;
+    const promise = (async (): Promise<CachedProfile> => {
+      const markdown = await fs.readFile(this.profilePath, "utf-8");
+      const afterSt = (await this.statFile(this.profilePath)) ?? st;
+      let parsed: { profile: CoachingProfile; memos: ProfileMemos; hasFrontmatter: boolean; issues: string[] };
+      try {
+        parsed = parseProfileMarkdown(markdown);
+      } catch (err) {
+        const msg = err instanceof ProfileSyntaxError ? err.message : String(err);
+        parsed = { profile: {}, memos: {}, hasFrontmatter: true, issues: [msg] };
+      }
+
+      const analysisSubsetObj: Record<string, unknown> = {};
+      for (const key of ["skin", "condition", "daily_log"] as const) {
+        if (parsed.profile[key]) analysisSubsetObj[key] = parsed.profile[key];
+      }
+      const hasAnalysisSubset = Object.keys(analysisSubsetObj).length > 0;
+      const analysisSubset = hasAnalysisSubset ? analysisSubsetObj : null;
+      const analysisHash = hasAnalysisSubset
+        ? crypto.createHash("sha256").update(stableStringify(analysisSubsetObj)).digest("hex").slice(0, 12)
+        : "none";
+
+      const reviewSubsetObj: JsonObject = {};
+      for (const key of ["body", "training", "diet"] as const) {
+        if (parsed.profile[key]) reviewSubsetObj[key] = parsed.profile[key];
+      }
+      const pace = readPaceOverride(markdown);
+      if (pace) reviewSubsetObj.body = { ...((reviewSubsetObj.body as JsonObject | undefined) ?? {}), pace_pct_per_week: pace };
+      const hasReviewSubset = Object.keys(reviewSubsetObj).length > 0;
+      const reviewSubset = hasReviewSubset ? reviewSubsetObj : null;
+      const reviewHash = hasReviewSubset
+        ? crypto.createHash("sha256").update(stableStringify(reviewSubsetObj)).digest("hex").slice(0, 12)
+        : "none";
+
+      const entry: CachedProfile = {
+        mtimeNs: afterSt?.mtimeNs ?? -1n,
+        size: afterSt?.size ?? -1n,
+        lang: targetLang,
+        markdown,
+        profile: parsed.profile,
+        memos: parsed.memos,
+        hasFrontmatter: parsed.hasFrontmatter,
+        issues: parsed.issues,
+        analysisSubset,
+        analysisHash,
+        reviewSubset,
+        reviewHash,
+      };
+      if (this.profileEpoch === epoch && this.lang === targetLang && afterSt) {
+        this.profileCache = entry;
+      }
+      return entry;
+    })().finally(() => {
+      if (this.profileInFlight === promise) this.profileInFlight = null;
+    });
+
+    this.profileInFlight = promise;
+    return promise;
+  }
+
+  private invalidateProfileCache(): void {
+    this.profileEpoch += 1;
+    this.profileCache = null;
+    this.profileInFlight = null;
   }
 
   /** Structured view for the UI and analysis. A broken file yields an empty profile plus an issue. */
@@ -482,30 +666,37 @@ class WorkbenchStore {
     hasFrontmatter: boolean;
     issues: string[];
   }> {
-    const markdown = await this.readProfile();
-    try {
-      return { markdown, ...parseProfileMarkdown(markdown) };
-    } catch (err) {
-      const msg = err instanceof ProfileSyntaxError ? err.message : String(err);
-      return { markdown, profile: {}, memos: {}, hasFrontmatter: true, issues: [msg] };
-    }
+    const c = await this.getCachedProfile();
+    return {
+      markdown: c.markdown,
+      profile: structuredClone(c.profile),
+      memos: { ...c.memos },
+      hasFrontmatter: c.hasFrontmatter,
+      issues: [...c.issues],
+    };
   }
 
   /** Raw markdown save (markdown mode). Broken YAML is rejected and the existing file is kept. */
   async writeProfile(markdown: string): Promise<string[]> {
-    await this.ensureInitialized();
-    const parsed = parseProfileMarkdown(markdown); // throws ProfileSyntaxError
-    await this.writeFileAtomic(this.profilePath, markdown);
-    return parsed.issues;
+    return this.runExclusive(async () => {
+      await this.ensureInitialized();
+      const parsed = parseProfileMarkdown(markdown); // throws ProfileSyntaxError
+      await this.writeFileAtomic(this.profilePath, markdown);
+      this.invalidateProfileCache();
+      return parsed.issues;
+    });
   }
 
   /** Structured save (form mode). Invalid fields reject the save; unknown keys in the file survive. */
   async writeProfileStructured(profile: unknown, memos: ProfileMemos): Promise<void> {
-    await this.ensureInitialized();
-    const { profile: valid, issues } = validateProfileStrict(profile);
-    if (issues.length) throw new ProfileValidationError(issues);
-    const previous = await fs.readFile(this.profilePath, "utf-8").catch(() => "");
-    await this.writeFileAtomic(this.profilePath, serializeProfile(valid, memos, previous));
+    return this.runExclusive(async () => {
+      await this.ensureInitialized();
+      const { profile: valid, issues } = validateProfileStrict(profile);
+      if (issues.length) throw new ProfileValidationError(issues);
+      const previous = await fs.readFile(this.profilePath, "utf-8").catch(() => "");
+      await this.writeFileAtomic(this.profilePath, serializeProfile(valid, memos, previous));
+      this.invalidateProfileCache();
+    });
   }
 
   /**
@@ -513,32 +704,26 @@ class WorkbenchStore {
    * Cached summaries carry the hash; a mismatch (profile edited since) triggers a re-analysis.
    */
   async analysisProfile(): Promise<{ subset: Record<string, unknown> | null; hash: string }> {
-    const { profile } = await this.readProfileParsed();
-    const subset: Record<string, unknown> = {};
-    for (const key of ["skin", "condition", "daily_log"] as const) {
-      if (profile[key]) subset[key] = profile[key];
-    }
-    if (Object.keys(subset).length === 0) return { subset: null, hash: "none" };
-    const hash = crypto.createHash("sha256").update(stableStringify(subset)).digest("hex").slice(0, 12);
-    return { subset, hash };
+    const c = await this.getCachedProfile();
+    return { subset: c.analysisSubset, hash: c.analysisHash };
   }
 
   /** Profile fields only the monthly review uses (goal pace, focus, suggestions). Passed separately from
    *  analysisProfile() so editing them neither changes the analysis nor triggers a re-analysis. */
   async reviewProfile(): Promise<JsonObject | null> {
-    const { profile, markdown } = await this.readProfileParsed();
-    const subset: JsonObject = {};
-    for (const key of ["body", "training", "diet"] as const) {
-      if (profile[key]) subset[key] = profile[key];
-    }
-    const pace = readPaceOverride(markdown);
-    if (pace) subset.body = { ...((subset.body as JsonObject | undefined) ?? {}), pace_pct_per_week: pace };
-    return Object.keys(subset).length ? subset : null;
+    const c = await this.getCachedProfile();
+    return c.reviewSubset;
+  }
+
+  private async reviewProfileInfo(): Promise<{ subset: JsonObject | null; hash: string }> {
+    const c = await this.getCachedProfile();
+    return { subset: c.reviewSubset, hash: c.reviewHash };
   }
 
   /**
-   * Runs scripts/analyze_csv.py. JSON arguments go through temp files in the data dir. A non-zero exit
-   * that still printed JSON (validation errors) resolves with that code; anything else rejects.
+   * Runs scripts/analyze_csv.py. Small JSON arguments are passed inline; large ones go through temp
+   * files in the data dir. A non-zero exit that still printed JSON (validation errors) resolves with
+   * that code; anything else rejects.
    */
   async runScript(args: string[], jsonArgs: TempJsonArg[] = []): Promise<{ code: number; json: JsonObject }> {
     const scriptPath = path.join(this.pluginRoot, "scripts", "analyze_csv.py");
@@ -548,11 +733,16 @@ class WorkbenchStore {
     try {
       for (const [flag, value, at] of jsonArgs) {
         if (value == null) continue;
-        await fs.mkdir(this.dataDir, { recursive: true });
-        const tmp = path.join(this.dataDir, `.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}.json`);
-        await fs.writeFile(tmp, JSON.stringify(value), "utf-8");
-        temps.push(tmp);
-        full.push(flag, at ? `@${tmp}` : tmp);
+        const serialized = JSON.stringify(value);
+        if (Buffer.byteLength(serialized, "utf-8") <= INLINE_JSON_ARG_MAX_BYTES) {
+          full.push(flag, serialized);
+        } else {
+          await fs.mkdir(this.dataDir, { recursive: true });
+          const tmp = path.join(this.dataDir, `.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}.json`);
+          await fs.writeFile(tmp, serialized, "utf-8");
+          temps.push(tmp);
+          full.push(flag, at ? `@${tmp}` : tmp);
+        }
       }
       try {
         const py = await resolvePython();
@@ -597,22 +787,49 @@ class WorkbenchStore {
   }
 
   async patchDatasetMeta(datasetId: string, patch: Partial<DatasetMeta>): Promise<void> {
-    const state = await this.readState();
-    const meta = state.datasets.find((d) => d.id === datasetId);
-    if (!meta) return;
-    Object.assign(meta, patch);
-    await this.writeState(state);
+    await this.updateState((state) => {
+      const meta = state.datasets.find((d) => d.id === datasetId);
+      if (!meta) return;
+      Object.assign(meta, patch);
+    });
+  }
+
+  private async historyDirSignature(): Promise<string> {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.historyDir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return "empty";
+      throw err;
+    }
+    const jsonFiles = entries.filter((name) => name.endsWith(".json")).sort();
+    if (jsonFiles.length === 0) return "empty";
+    const stats = await Promise.all(
+      jsonFiles.map(async (name) => {
+        const st = await this.statFile(path.join(this.historyDir, name));
+        return `${name}:${st?.mtimeNs ?? -1n}:${st?.size ?? -1n}`;
+      }),
+    );
+    return stats.join("|");
   }
 
   /** The `monthly_review` of a dataset's month, from history files (no CSV re-analysis, nothing written). */
   async readReview(meta: DatasetMeta | null): Promise<JsonObject | null> {
     if (!meta?.month) return null;
     try {
+      const [sig, revProf] = await Promise.all([this.historyDirSignature(), this.reviewProfileInfo()]);
+      const cacheKey = `${meta.month}::${this.lang}::${revProf.hash}::${sig}`;
+      if (this.reviewCache.has(cacheKey)) {
+        const cached = this.reviewCache.get(cacheKey) ?? null;
+        return cached ? structuredClone(cached) : null;
+      }
       const { json } = await this.runScript(
         ["--history-dir", this.historyDir, "--review-month", meta.month],
-        [["--review-profile-json", await this.reviewProfile()]],
+        [["--review-profile-json", revProf.subset]],
       );
-      return (json.monthly_review as JsonObject | undefined) ?? null;
+      const review = (json.monthly_review as JsonObject | undefined) ?? null;
+      setBoundedCache(this.reviewCache, cacheKey, review ? structuredClone(review) : null, MAX_REVIEW_CACHE);
+      return review;
     } catch (err) {
       console.error("[fitnmeal] monthly review failed:", err);
       return null;
@@ -621,11 +838,13 @@ class WorkbenchStore {
 
   /** Re-runs a dataset's CSV with history writing (optionally forced) and records the outcome on its meta. */
   async writeDatasetHistory(datasetId: string, force: boolean): Promise<JsonObject | null> {
-    const csvPath = path.join(this.datasetsDir, `${datasetId}.csv`);
-    if (!existsSync(csvPath)) throw new Error(t("워크벤치에 저장된 CSV 사본이 없습니다. CSV를 다시 불러와 주세요.", "The workbench has no saved copy of this CSV. Load the CSV again."));
-    const review = takeReview(await this.runAnalyzer(csvPath, { force }));
-    await this.patchDatasetMeta(datasetId, reviewMeta(review));
-    return review;
+    return this.runExclusive(async () => {
+      const csvPath = path.join(this.datasetsDir, `${datasetId}.csv`);
+      if (!existsSync(csvPath)) throw new Error(t("워크벤치에 저장된 CSV 사본이 없습니다. CSV를 다시 불러와 주세요.", "The workbench has no saved copy of this CSV. Load the CSV again."));
+      const review = takeReview(await this.runAnalyzer(csvPath, { force }));
+      await this.patchDatasetMeta(datasetId, reviewMeta(review));
+      return review;
+    });
   }
 
   /** Datasets loaded before the review loop have no `month`: save their snapshots once, oldest first,
@@ -646,31 +865,37 @@ class WorkbenchStore {
 
   /** Saves commitments from an insight as `proposed`; the user accepts them in the workbench. */
   async proposeCommitments(items: JsonObject[], sourceMonth: string): Promise<{ added: JsonObject[]; errors: JsonObject[] }> {
-    const { json } = await this.runScript(
-      ["--history-dir", this.historyDir, "--commit-status", "proposed", "--commit-month", sourceMonth],
-      [["--commit", items, true]],
-    );
-    return {
-      added: Array.isArray(json.added) ? (json.added as JsonObject[]) : [],
-      errors: Array.isArray(json.errors) ? (json.errors as JsonObject[]) : [],
-    };
+    return this.runExclusive(async () => {
+      const { json } = await this.runScript(
+        ["--history-dir", this.historyDir, "--commit-status", "proposed", "--commit-month", sourceMonth],
+        [["--commit", items, true]],
+      );
+      return {
+        added: Array.isArray(json.added) ? (json.added as JsonObject[]) : [],
+        errors: Array.isArray(json.errors) ? (json.errors as JsonObject[]) : [],
+      };
+    });
   }
 
   /** "약속으로 담기" on a coach pick: Python picks the default target and title (monthly_review.default_target). */
   async adoptSuggestion(metric: string, sourceMonth: string, reason?: string): Promise<{ added: JsonObject[]; errors: JsonObject[] }> {
-    const args = ["--history-dir", this.historyDir, "--adopt", metric, "--commit-month", sourceMonth];
-    if (reason) args.push("--adopt-reason", reason);
-    const { json } = await this.runScript(args, [["--review-profile-json", await this.reviewProfile()]]);
-    return {
-      added: Array.isArray(json.added) ? (json.added as JsonObject[]) : [],
-      errors: Array.isArray(json.errors) ? (json.errors as JsonObject[]) : [],
-    };
+    return this.runExclusive(async () => {
+      const args = ["--history-dir", this.historyDir, "--adopt", metric, "--commit-month", sourceMonth];
+      if (reason) args.push("--adopt-reason", reason);
+      const { json } = await this.runScript(args, [["--review-profile-json", await this.reviewProfile()]]);
+      return {
+        added: Array.isArray(json.added) ? (json.added as JsonObject[]) : [],
+        errors: Array.isArray(json.errors) ? (json.errors as JsonObject[]) : [],
+      };
+    });
   }
 
   async updateCommitment(update: { id: string; action: string; target?: unknown }): Promise<JsonObject> {
-    const { code, json } = await this.runScript(["--history-dir", this.historyDir], [["--update-commitment", update, true]]);
-    if (code !== 0) throw new Error(typeof json.error === "string" ? json.error : t("약속을 바꾸지 못했습니다.", "Couldn't change the commitment."));
-    return json.updated as JsonObject;
+    return this.runExclusive(async () => {
+      const { code, json } = await this.runScript(["--history-dir", this.historyDir], [["--update-commitment", update, true]]);
+      if (code !== 0) throw new Error(typeof json.error === "string" ? json.error : t("약속을 바꾸지 못했습니다.", "Couldn't change the commitment."));
+      return json.updated as JsonObject;
+    });
   }
 
   async historyReport(months?: number, metrics?: string[]): Promise<JsonObject> {
@@ -696,90 +921,113 @@ class WorkbenchStore {
 
   /** "기록 초기화": moves history/ aside (never deletes it) so the loop starts fresh. */
   async resetHistory(): Promise<string | null> {
-    if (!existsSync(this.historyDir)) return null;
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const backup = `${this.historyDir}.reset-${stamp}`;
-    await fs.rename(this.historyDir, backup);
-    return backup;
+    return this.runExclusive(async () => {
+      if (!existsSync(this.historyDir)) return null;
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const backup = `${this.historyDir}.reset-${stamp}`;
+      await fs.rename(this.historyDir, backup);
+      this.reviewCache.clear();
+      return backup;
+    });
   }
 
   async loadCsvText(
     filename: string,
     csvText: string,
   ): Promise<{ meta: DatasetMeta; analysis: Record<string, unknown>; review: JsonObject | null }> {
-    await this.ensureInitialized();
-    const normalized = csvText.replace(/^\uFEFF/, "");
-    if (!SECTION_MARKER_RE.test(normalized)) {
-      throw new Error(
-        t(
-          "유효한 Fit&Meal CSV 형식이 아닙니다. [운동], [식단], [체중], [일일피드백] 섹션 헤더 중 하나 이상이 포함되어야 합니다.",
-          "Not a valid Fit&Meal CSV. It needs at least one of the section headers [운동], [식단], [체중] or [일일피드백].",
-        ),
-      );
-    }
+    return this.runExclusive(async () => {
+      await this.ensureInitialized();
+      const normalized = csvText.replace(/^\uFEFF/, "");
+      if (!SECTION_MARKER_RE.test(normalized)) {
+        throw new Error(
+          t(
+            "유효한 Fit&Meal CSV 형식이 아닙니다. [운동], [식단], [체중], [일일피드백] 섹션 헤더 중 하나 이상이 포함되어야 합니다.",
+            "Not a valid Fit&Meal CSV. It needs at least one of the section headers [운동], [식단], [체중] or [일일피드백].",
+          ),
+        );
+      }
 
-    const safeBase = path.basename(filename || "dataset.csv").replace(/[^\w.\-가-힣]/g, "_");
-    const id = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
-    const csvPath = path.join(this.datasetsDir, `${id}.csv`);
-    const summaryPath = path.join(this.datasetsDir, `${id}.summary.json`);
+      const safeBase = path.basename(filename || "dataset.csv").replace(/[^\w.\-가-힣]/g, "_");
+      const id = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`;
+      const csvPath = path.join(this.datasetsDir, `${id}.csv`);
+      const summaryPath = path.join(this.datasetsDir, `${id}.summary.json`);
 
-    await fs.writeFile(csvPath, normalized, "utf-8");
-    let analysis: Record<string, unknown>;
-    try {
-      analysis = await this.runAnalyzer(csvPath, {});
-    } catch (err) {
-      await fs.rm(csvPath, { force: true });
-      throw err;
-    }
-    // The review depends on commitments and other months, so it is recomputed on demand, never cached.
-    const review = takeReview(analysis);
+      await this.writeFileAtomic(csvPath, normalized);
+      let analysis: Record<string, unknown>;
+      try {
+        analysis = await this.runAnalyzer(csvPath, {});
+      } catch (err) {
+        await fs.rm(csvPath, { force: true });
+        throw err;
+      }
+      // The review depends on commitments and other months, so it is recomputed on demand, never cached.
+      const review = takeReview(analysis);
 
-    analysis.source_file = safeBase;
-    await fs.writeFile(summaryPath, JSON.stringify(analysis, null, 2), "utf-8");
+      analysis.source_file = safeBase;
+      await this.writeFileAtomic(summaryPath, JSON.stringify(analysis, null, 2));
+      const summaryStat = await this.statFile(summaryPath);
+      if (summaryStat) {
+        setBoundedCache(
+          this.analysisCache,
+          id,
+          {
+            mtimeNs: summaryStat.mtimeNs,
+            size: summaryStat.size,
+            full: analysis,
+            compact: compactAnalysisForUi(analysis),
+          },
+          MAX_DATASETS,
+        );
+      }
 
-    const metadata = (analysis.metadata as Record<string, string> | undefined) ?? {};
-    const workout = (analysis.workout as Record<string, unknown> | undefined) ?? {};
-    const mealOverall = ((analysis.meal as Record<string, unknown> | undefined)?.overall as Record<string, unknown> | undefined) ?? {};
-    const weight = (analysis.weight as Record<string, unknown> | undefined) ?? {};
+      const metadata = (analysis.metadata as Record<string, string> | undefined) ?? {};
+      const workout = (analysis.workout as Record<string, unknown> | undefined) ?? {};
+      const mealOverall = ((analysis.meal as Record<string, unknown> | undefined)?.overall as Record<string, unknown> | undefined) ?? {};
+      const weight = (analysis.weight as Record<string, unknown> | undefined) ?? {};
 
-    const meta: DatasetMeta = {
-      id,
-      filename: safeBase,
-      period: metadata.period || t("기간 미기재", "period not stated"),
-      loadedAt: new Date().toISOString(),
-      workoutSessions: Number(workout.total_clean_sessions ?? 0),
-      mealCount: Number(mealOverall.meal_count ?? 0),
-      weightCount: Number(weight.count ?? 0),
-      ...reviewMeta(review),
-    };
+      const meta: DatasetMeta = {
+        id,
+        filename: safeBase,
+        period: metadata.period || t("기간 미기재", "period not stated"),
+        loadedAt: new Date().toISOString(),
+        workoutSessions: Number(workout.total_clean_sessions ?? 0),
+        mealCount: Number(mealOverall.meal_count ?? 0),
+        weightCount: Number(weight.count ?? 0),
+        ...reviewMeta(review),
+      };
 
-    const state = await this.readState();
-    const all = [meta, ...state.datasets];
-    state.datasets = all.slice(0, MAX_DATASETS);
-    state.activeDatasetId = meta.id;
-    // A new month opens on the summary, whatever mode was used last.
-    state.overviewMode = "glance";
-    await this.writeState(state);
-    await Promise.all(all.slice(MAX_DATASETS).map((d) => this.removeDatasetFiles(d.id)));
+      const state = await this.readState();
+      const all = [meta, ...state.datasets];
+      state.datasets = all.slice(0, MAX_DATASETS);
+      state.activeDatasetId = meta.id;
+      // A new month opens on the summary, whatever mode was used last.
+      state.overviewMode = "glance";
+      await this.writeState(state);
+      await Promise.all(all.slice(MAX_DATASETS).map((d) => this.removeDatasetFiles(d.id)));
 
-    return { meta, analysis, review };
+      return { meta, analysis, review };
+    });
   }
 
   /** Removes a dataset from the list and deletes its stored CSV copy, summary and briefing.
    *  When it was the active one, the most recent remaining dataset becomes active. */
   async deleteDataset(datasetId: string): Promise<boolean> {
-    const state = await this.readState();
-    if (!state.datasets.some((d) => d.id === datasetId)) return false;
-    state.datasets = state.datasets.filter((d) => d.id !== datasetId);
-    if (state.activeDatasetId === datasetId) {
-      state.activeDatasetId = state.datasets[0]?.id ?? null;
-    }
-    await this.writeState(state);
-    await this.removeDatasetFiles(datasetId);
-    return true;
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      if (!state.datasets.some((d) => d.id === datasetId)) return false;
+      state.datasets = state.datasets.filter((d) => d.id !== datasetId);
+      if (state.activeDatasetId === datasetId) {
+        state.activeDatasetId = state.datasets[0]?.id ?? null;
+      }
+      await this.writeState(state);
+      await this.removeDatasetFiles(datasetId);
+      return true;
+    });
   }
 
   private async removeDatasetFiles(datasetId: string): Promise<void> {
+    this.analysisCache.delete(datasetId);
+    this.briefingCache.delete(datasetId);
     await Promise.all(
       ["csv", "summary.json", "briefing.json"].map((ext) =>
         fs.rm(path.join(this.datasetsDir, `${datasetId}.${ext}`), { force: true }),
@@ -790,70 +1038,150 @@ class WorkbenchStore {
   /** Deletes stored files of datasets no longer in the list (left behind by versions that dropped
    *  datasets past the cap without cleaning up). Run once at startup, before any CSV load is in flight. */
   async pruneOrphanDatasetFiles(): Promise<number> {
-    const state = await this.readState();
-    const known = new Set(state.datasets.map((d) => d.id));
-    const entries = await fs.readdir(this.datasetsDir);
-    const orphans = entries.filter((name) => {
-      const m = DATASET_FILE_RE.exec(name);
-      return m !== null && !known.has(m[1]);
+    return this.runExclusive(async () => {
+      const state = await this.readState();
+      const known = new Set(state.datasets.map((d) => d.id));
+      const entries = await fs.readdir(this.datasetsDir);
+      const orphans = entries.filter((name) => {
+        const m = DATASET_FILE_RE.exec(name);
+        return m !== null && !known.has(m[1]);
+      });
+      await Promise.all(orphans.map((name) => fs.rm(path.join(this.datasetsDir, name), { force: true })));
+      return orphans.length;
     });
-    await Promise.all(orphans.map((name) => fs.rm(path.join(this.datasetsDir, name), { force: true })));
-    return orphans.length;
+  }
+
+  private async loadAnalysisEntry(datasetId: string | null): Promise<CachedAnalysis | null> {
+    if (!datasetId) return null;
+    const summaryPath = path.join(this.datasetsDir, `${datasetId}.summary.json`);
+    const [st, { hash }] = await Promise.all([this.statFile(summaryPath), this.analysisProfile()]);
+    if (!st) {
+      this.analysisCache.delete(datasetId);
+      return null;
+    }
+    const isFresh = (data: Record<string, unknown>, targetHash: string, targetLang: Lang) =>
+      Number(data.schema_version ?? 1) >= ANALYSIS_SCHEMA &&
+      (data.lang ?? "ko") === targetLang &&
+      (data.profile_hash ?? "none") === targetHash;
+
+    const cached = this.analysisCache.get(datasetId);
+    if (cached && cached.mtimeNs === st.mtimeNs && cached.size === st.size && isFresh(cached.full, hash, this.lang)) {
+      return cached;
+    }
+
+    const raw = await fs.readFile(summaryPath, "utf-8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    // Re-analyze old schemas, summaries in another language and ones computed with a different profile (edited since).
+    if (!isFresh(parsed, hash, this.lang)) {
+      const csvPath = path.join(this.datasetsDir, `${datasetId}.csv`);
+      if (existsSync(csvPath)) {
+        return this.runExclusive(async () => {
+          const [curSt, { hash: curHash }] = await Promise.all([this.statFile(summaryPath), this.analysisProfile()]);
+          if (!curSt) {
+            this.analysisCache.delete(datasetId);
+            return null;
+          }
+          const curCached = this.analysisCache.get(datasetId);
+          if (
+            curCached &&
+            curCached.mtimeNs === curSt.mtimeNs &&
+            curCached.size === curSt.size &&
+            isFresh(curCached.full, curHash, this.lang)
+          ) {
+            return curCached;
+          }
+          try {
+            const upgraded = await this.runAnalyzer(csvPath);
+            if (typeof parsed.source_file === "string" && parsed.source_file) {
+              upgraded.source_file = parsed.source_file;
+            }
+            await this.writeFileAtomic(summaryPath, JSON.stringify(upgraded, null, 2));
+            const upgradedSt = await this.statFile(summaryPath);
+            const entry: CachedAnalysis = {
+              mtimeNs: upgradedSt?.mtimeNs ?? curSt.mtimeNs,
+              size: upgradedSt?.size ?? curSt.size,
+              full: upgraded,
+              compact: compactAnalysisForUi(upgraded),
+            };
+            if (upgradedSt) setBoundedCache(this.analysisCache, datasetId, entry, MAX_DATASETS);
+            return entry;
+          } catch {
+            return {
+              mtimeNs: curSt.mtimeNs,
+              size: curSt.size,
+              full: parsed,
+              compact: compactAnalysisForUi(parsed),
+            };
+          }
+        });
+      }
+      return {
+        mtimeNs: st.mtimeNs,
+        size: st.size,
+        full: parsed,
+        compact: compactAnalysisForUi(parsed),
+      };
+    }
+
+    const entry: CachedAnalysis = {
+      mtimeNs: st.mtimeNs,
+      size: st.size,
+      full: parsed,
+      compact: compactAnalysisForUi(parsed),
+    };
+    setBoundedCache(this.analysisCache, datasetId, entry, MAX_DATASETS);
+    return entry;
   }
 
   async readAnalysis(datasetId: string | null): Promise<Record<string, unknown> | null> {
-    if (!datasetId) return null;
-    const summaryPath = path.join(this.datasetsDir, `${datasetId}.summary.json`);
-    if (!existsSync(summaryPath)) return null;
-    const raw = await fs.readFile(summaryPath, "utf-8");
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const { hash } = await this.analysisProfile();
-    // Re-analyze old schemas, summaries in another language and ones computed with a different profile (edited since).
-    if (
-      Number(parsed.schema_version ?? 1) < ANALYSIS_SCHEMA ||
-      (parsed.lang ?? "ko") !== this.lang ||
-      (parsed.profile_hash ?? "none") !== hash
-    ) {
-      const csvPath = path.join(this.datasetsDir, `${datasetId}.csv`);
-      if (existsSync(csvPath)) {
-        try {
-          const upgraded = await this.runAnalyzer(csvPath);
-          if (typeof parsed.source_file === "string" && parsed.source_file) {
-            upgraded.source_file = parsed.source_file;
-          }
-          await fs.writeFile(summaryPath, JSON.stringify(upgraded, null, 2), "utf-8");
-          return upgraded;
-        } catch {
-          return parsed;
-        }
-      }
-    }
-    return parsed;
+    const entry = await this.loadAnalysisEntry(datasetId);
+    return entry ? entry.full : null;
+  }
+
+  async readCompactAnalysis(datasetId: string | null): Promise<Record<string, unknown> | null> {
+    const entry = await this.loadAnalysisEntry(datasetId);
+    return entry ? entry.compact : null;
   }
 
   async readBriefing(datasetId: string | null): Promise<DatasetBriefing | null> {
     if (!datasetId) return null;
     const briefingPath = path.join(this.datasetsDir, `${datasetId}.briefing.json`);
-    if (!existsSync(briefingPath)) return null;
+    const st = await this.statFile(briefingPath);
+    if (!st) {
+      this.briefingCache.delete(datasetId);
+      return null;
+    }
+    const cached = this.briefingCache.get(datasetId);
+    if (cached && cached.mtimeNs === st.mtimeNs && cached.size === st.size) {
+      return cached.briefing;
+    }
     try {
       const raw = await fs.readFile(briefingPath, "utf-8");
-      return JSON.parse(raw) as DatasetBriefing;
+      const briefing = JSON.parse(raw) as DatasetBriefing;
+      setBoundedCache(this.briefingCache, datasetId, { mtimeNs: st.mtimeNs, size: st.size, briefing }, MAX_DATASETS);
+      return briefing;
     } catch {
       return null;
     }
   }
 
   async writeBriefing(datasetId: string, views: DatasetBriefing["views"], glance?: GlanceBriefing): Promise<DatasetBriefing> {
-    await this.ensureInitialized();
-    const briefing: DatasetBriefing = {
-      datasetId,
-      generatedAt: new Date().toISOString(),
-      ...(glance ? { glance } : {}),
-      views,
-    };
-    const briefingPath = path.join(this.datasetsDir, `${datasetId}.briefing.json`);
-    await fs.writeFile(briefingPath, JSON.stringify(briefing, null, 2), "utf-8");
-    return briefing;
+    return this.runExclusive(async () => {
+      await this.ensureInitialized();
+      const briefing: DatasetBriefing = {
+        datasetId,
+        generatedAt: new Date().toISOString(),
+        ...(glance ? { glance } : {}),
+        views,
+      };
+      const briefingPath = path.join(this.datasetsDir, `${datasetId}.briefing.json`);
+      await this.writeFileAtomic(briefingPath, JSON.stringify(briefing, null, 2));
+      const st = await this.statFile(briefingPath);
+      if (st) {
+        setBoundedCache(this.briefingCache, datasetId, { mtimeNs: st.mtimeNs, size: st.size, briefing }, MAX_DATASETS);
+      }
+      return briefing;
+    });
   }
 
   async findPresets(): Promise<{ localCsvName: string | null }> {
@@ -869,22 +1197,28 @@ class WorkbenchStore {
   }
 
   async buildUiPayload(preferredTab?: TabId): Promise<Record<string, unknown>> {
-    const state = await this.readState();
-    const profileInfo = await this.readProfileParsed();
-    const profileMarkdown = profileInfo.markdown;
-    const presets = await this.findPresets();
-
+    let state = await this.readState();
     let activeMeta = state.datasets.find((d) => d.id === state.activeDatasetId) ?? null;
     if (!activeMeta && state.datasets.length > 0) {
-      activeMeta = state.datasets[0];
-      state.activeDatasetId = activeMeta.id;
-      await this.writeState(state);
+      const updated = await this.updateState((s) => {
+        const existing = s.datasets.find((d) => d.id === s.activeDatasetId) ?? null;
+        if (!existing && s.datasets.length > 0) {
+          s.activeDatasetId = s.datasets[0].id;
+        }
+        return s.datasets.find((d) => d.id === s.activeDatasetId) ?? null;
+      });
+      state = updated.state;
+      activeMeta = updated.result;
     }
 
-    const analysis = activeMeta ? await this.readAnalysis(activeMeta.id) : null;
-    const compactAnalysis = analysis ? compactAnalysisForUi(analysis) : null;
-    const briefing = activeMeta ? await this.readBriefing(activeMeta.id) : null;
-    const review = await this.readReview(activeMeta);
+    const [profileInfo, presets, compactAnalysis, briefing, review] = await Promise.all([
+      this.readProfileParsed(),
+      this.findPresets(),
+      activeMeta ? this.readCompactAnalysis(activeMeta.id) : Promise.resolve(null),
+      activeMeta ? this.readBriefing(activeMeta.id) : Promise.resolve(null),
+      this.readReview(activeMeta),
+    ]);
+    const profileMarkdown = profileInfo.markdown;
 
     return {
       activeDataset: activeMeta,
@@ -1015,10 +1349,18 @@ function compactAnalysisForUi(analysis: Record<string, unknown>): Record<string,
   return cloned;
 }
 
+let appHtmlCache: { target: string; mtimeNs: bigint; size: bigint; text: string } | null = null;
+
 async function readAppHtml(pluginRoot: string): Promise<string> {
   const overridePath = process.env.FITNMEAL_APP_HTML;
   const target = overridePath ? path.resolve(overridePath) : path.join(pluginRoot, "mcp-app", "dist", "index.html");
-  return fs.readFile(target, "utf-8");
+  const st = await fs.stat(target, { bigint: true });
+  if (appHtmlCache && appHtmlCache.target === target && appHtmlCache.mtimeNs === st.mtimeNs && appHtmlCache.size === st.size) {
+    return appHtmlCache.text;
+  }
+  const text = await fs.readFile(target, "utf-8");
+  appHtmlCache = { target, mtimeNs: st.mtimeNs, size: st.size, text };
+  return text;
 }
 
 function makeTextSummary(payload: Record<string, unknown>): string {
@@ -1110,11 +1452,12 @@ async function main(): Promise<void> {
     },
     async (args: { datasetId?: string; tab?: TabId }) => {
       if (args.datasetId) {
-        const state = await store.readState();
-        if (state.datasets.some((d) => d.id === args.datasetId)) {
-          state.activeDatasetId = args.datasetId;
-          await store.writeState(state);
-        }
+        const targetId = args.datasetId;
+        await store.updateState((state) => {
+          if (state.datasets.some((d) => d.id === targetId)) {
+            state.activeDatasetId = targetId;
+          }
+        });
       }
       const payload = await store.buildUiPayload(args.tab);
       return {
@@ -1192,12 +1535,14 @@ async function main(): Promise<void> {
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } },
     },
     async ({ datasetId }: { datasetId: string }) => {
-      const state = await store.readState();
-      if (!state.datasets.some((d) => d.id === datasetId)) {
+      const { result: found } = await store.updateState((state) => {
+        if (!state.datasets.some((d) => d.id === datasetId)) return false;
+        state.activeDatasetId = datasetId;
+        return true;
+      });
+      if (!found) {
         return { isError: true, content: [{ type: "text", text: t("해당 데이터셋을 찾지 못했습니다.", "Dataset not found.") }] };
       }
-      state.activeDatasetId = datasetId;
-      await store.writeState(state);
       const payload = await store.buildUiPayload("overview");
       return {
         content: [{ type: "text", text: makeTextSummary(payload) }],
@@ -1280,28 +1625,24 @@ async function main(): Promise<void> {
       overviewMode?: OverviewMode;
       detailTab?: DetailTab;
     }) => {
-      const state = await store.readState();
-      if (args.theme) state.theme = args.theme;
-      if (args.briefingModel) {
-        state.briefingModel = args.briefingModel;
-        state.autoAiBriefing = args.briefingModel !== "off";
-      } else if (typeof args.autoAiBriefing === "boolean") {
-        state.autoAiBriefing = args.autoAiBriefing;
-        state.briefingModel = args.autoAiBriefing
-          ? state.briefingModel === "off"
-            ? "flash"
-            : state.briefingModel
-          : "off";
-      }
-      if (args.briefingEffort) {
-        state.briefingEffort = args.briefingEffort;
-      }
-      if (args.sidebar) {
-        state.sidebar = args.sidebar;
-      }
-      if (args.overviewMode) state.overviewMode = args.overviewMode;
-      if (args.detailTab) state.detailTab = args.detailTab;
-      await store.writeState(state);
+      const { state } = await store.updateState((s) => {
+        if (args.theme) s.theme = args.theme;
+        if (args.briefingModel) {
+          s.briefingModel = args.briefingModel;
+          s.autoAiBriefing = args.briefingModel !== "off";
+        } else if (typeof args.autoAiBriefing === "boolean") {
+          s.autoAiBriefing = args.autoAiBriefing;
+          s.briefingModel = args.autoAiBriefing ? (s.briefingModel === "off" ? "flash" : s.briefingModel) : "off";
+        }
+        if (args.briefingEffort) {
+          s.briefingEffort = args.briefingEffort;
+        }
+        if (args.sidebar) {
+          s.sidebar = args.sidebar;
+        }
+        if (args.overviewMode) s.overviewMode = args.overviewMode;
+        if (args.detailTab) s.detailTab = args.detailTab;
+      });
       return {
         content: [{ type: "text", text: t("환경설정이 저장되었습니다.", "Preferences saved.") }],
         structuredContent: {
@@ -1331,11 +1672,13 @@ async function main(): Promise<void> {
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } },
     },
     async (args: { language?: LanguagePref; uiLocale?: string }) => {
-      const state = await store.readState();
-      if (args.language) state.language = args.language;
-      if (args.uiLocale) state.uiLocale = args.uiLocale;
-      await store.writeState(state);
-      const payload = await store.buildUiPayload();
+      const payload = await store.runExclusive(async () => {
+        const state = await store.readState();
+        if (args.language) state.language = args.language;
+        if (args.uiLocale) state.uiLocale = args.uiLocale;
+        await store.writeState(state);
+        return store.buildUiPayload();
+      });
       return {
         content: [{ type: "text", text: makeTextSummary(payload) }],
         structuredContent: payload,
@@ -1522,6 +1865,29 @@ async function main(): Promise<void> {
 
   registerAppTool(
     server,
+    "fitnmeal_get_insight_ids",
+    {
+      title: "Get Saved Insight IDs",
+      description:
+        "Returns the IDs of saved insights so the UI can check whether a new insight arrived without rebuilding the full workbench payload.",
+      inputSchema: z.object({}),
+      _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } },
+    },
+    async () => {
+      const state = await store.readState();
+      const insightIds = state.insights.map((i) => i.id);
+      return {
+        content: [{ type: "text", text: `${insightIds.length}` }],
+        structuredContent: {
+          insightIds,
+          latestId: insightIds[0] ?? null,
+        },
+      };
+    },
+  );
+
+  registerAppTool(
+    server,
     "fitnmeal_delete_insight",
     {
       title: "Delete Saved Insight",
@@ -1530,9 +1896,9 @@ async function main(): Promise<void> {
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } },
     },
     async ({ insightId }: { insightId: string }) => {
-      const state = await store.readState();
-      state.insights = state.insights.filter((item) => item.id !== insightId);
-      await store.writeState(state);
+      await store.updateState((state) => {
+        state.insights = state.insights.filter((item) => item.id !== insightId);
+      });
       const payload = await store.buildUiPayload("insights");
       return {
         content: [{ type: "text", text: t("인사이트가 삭제되었습니다.", "Insight deleted.") }],
@@ -1555,8 +1921,11 @@ async function main(): Promise<void> {
     async (args: { persona?: PersonaId; focusAreas?: string[] }) => {
       const state = await store.readState();
       const activeMeta = state.datasets.find((d) => d.id === state.activeDatasetId) ?? null;
-      const analysis = activeMeta ? await store.readAnalysis(activeMeta.id) : null;
-      const { markdown: profileMarkdown, profile, issues: profileIssues } = await store.readProfileParsed();
+      const [analysis, profileInfo] = await Promise.all([
+        activeMeta ? store.readAnalysis(activeMeta.id) : Promise.resolve(null),
+        store.readProfileParsed(),
+      ]);
+      const { markdown: profileMarkdown, profile, issues: profileIssues } = profileInfo;
 
       if (!activeMeta || !analysis) {
         return {
@@ -1581,6 +1950,12 @@ async function main(): Promise<void> {
         };
       }
 
+      const [briefing, monthlyReview, metricCatalog] = await Promise.all([
+        store.readBriefing(activeMeta.id),
+        store.readReview(activeMeta),
+        store.metricCatalog(),
+      ]);
+
       return {
         content: [
           {
@@ -1589,7 +1964,7 @@ async function main(): Promise<void> {
               {
                 hasActiveDataset: true,
                 workbenchLanguage: store.lang,
-                hasBriefing: Boolean(await store.readBriefing(activeMeta.id)),
+                hasBriefing: Boolean(briefing),
                 requestedPersona: args.persona ?? null,
                 requestedFocusAreas: args.focusAreas ?? [],
                 activeDataset: activeMeta,
@@ -1597,8 +1972,8 @@ async function main(): Promise<void> {
                 profile,
                 profileIssues,
                 analysis,
-                monthlyReview: await store.readReview(activeMeta),
-                metricCatalog: await store.metricCatalog(),
+                monthlyReview,
+                metricCatalog,
                 recentInsights: state.insights.slice(0, 5).map((i) => ({
                   id: i.id,
                   persona: i.persona,
@@ -1656,61 +2031,66 @@ async function main(): Promise<void> {
       contextSnippet?: string;
       commitments?: JsonObject[];
     }) => {
-      const state = await store.readState();
-      const activeMeta = state.datasets.find((d) => d.id === state.activeDatasetId) ?? null;
-      const snippet =
-        args.contextSnippet?.trim() ||
-        `[${args.persona}] ${args.title}\n${t("요약", "Summary")}: ${args.summary}\n${t("핵심", "Key points")}:\n${args.highlights.map((h) => `- ${h}`).join("\n")}`;
+      return store.runExclusive(async () => {
+        const state = await store.readState();
+        const activeMeta = state.datasets.find((d) => d.id === state.activeDatasetId) ?? null;
+        const snippet =
+          args.contextSnippet?.trim() ||
+          `[${args.persona}] ${args.title}\n${t("요약", "Summary")}: ${args.summary}\n${t("핵심", "Key points")}:\n${args.highlights.map((h) => `- ${h}`).join("\n")}`;
 
-      const item: SavedInsight = {
-        id: `ins-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
-        datasetId: activeMeta?.id ?? null,
-        datasetFilename: activeMeta?.filename ?? null,
-        persona: args.persona,
-        title: args.title,
-        summary: args.summary,
-        highlights: args.highlights,
-        markdown: args.markdown,
-        followUpQuestions: args.followUpQuestions,
-        contextSnippet: snippet,
-        createdAt: new Date().toISOString(),
-      };
+        const item: SavedInsight = {
+          id: `ins-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+          datasetId: activeMeta?.id ?? null,
+          datasetFilename: activeMeta?.filename ?? null,
+          persona: args.persona,
+          title: args.title,
+          summary: args.summary,
+          highlights: args.highlights,
+          markdown: args.markdown,
+          followUpQuestions: args.followUpQuestions,
+          contextSnippet: snippet,
+          createdAt: new Date().toISOString(),
+        };
 
-      state.insights = [item, ...state.insights].slice(0, 20);
-      await store.writeState(state);
-
-      const notes: string[] = [];
-      if (args.commitments?.length) {
-        const review = await store.readReview(activeMeta);
-        if (!activeMeta?.month || !review || review.error) {
-          notes.push("The active dataset has no monthly record, so the commitment proposals weren't saved.");
-        } else if (review.is_latest_month === false) {
-          const latest = (review.history_months as string[] | undefined)?.at(-1);
-          notes.push(`Commitment proposals are only saved from the latest month's data (${latest}); these weren't saved.`);
-        } else {
-          const items = args.commitments.map((c) => ({ ...c, persona: args.persona, insightId: item.id }));
-          const { added, errors } = await store.proposeCommitments(items, activeMeta.month);
-          if (added.length) {
-            notes.push(`Saved ${added.length} commitment proposal(s); the user picks which to keep in the workbench.`);
-          }
-          for (const e of errors) {
-            const idx = typeof e.index === "number" ? ` #${e.index + 1}` : "";
-            notes.push(`Commitment proposal${idx} rejected: ${String(e.error)}`);
+        // Save commitment proposals before publishing the insight ID to state.json so lightweight
+        // insight-ID polling never reads the new insight before its proposals are on disk.
+        const notes: string[] = [];
+        if (args.commitments?.length) {
+          const review = await store.readReview(activeMeta);
+          if (!activeMeta?.month || !review || review.error) {
+            notes.push("The active dataset has no monthly record, so the commitment proposals weren't saved.");
+          } else if (review.is_latest_month === false) {
+            const latest = (review.history_months as string[] | undefined)?.at(-1);
+            notes.push(`Commitment proposals are only saved from the latest month's data (${latest}); these weren't saved.`);
+          } else {
+            const items = args.commitments.map((c) => ({ ...c, persona: args.persona, insightId: item.id }));
+            const { added, errors } = await store.proposeCommitments(items, activeMeta.month);
+            if (added.length) {
+              notes.push(`Saved ${added.length} commitment proposal(s); the user picks which to keep in the workbench.`);
+            }
+            for (const e of errors) {
+              const idx = typeof e.index === "number" ? ` #${e.index + 1}` : "";
+              notes.push(`Commitment proposal${idx} rejected: ${String(e.error)}`);
+            }
           }
         }
-      }
 
-      return {
-        content: [
-          {
-            type: "text",
-            text: [
-              `Insight '${item.title}' saved to the workbench (id: ${item.id}). Call open_fitnmeal_workbench(tab="insights") to update the side panel right away.`,
-              ...notes,
-            ].join("\n"),
-          },
-        ],
-      };
+        const latestState = await store.readState();
+        latestState.insights = [item, ...latestState.insights].slice(0, 20);
+        await store.writeState(latestState);
+
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: [
+                `Insight '${item.title}' saved to the workbench (id: ${item.id}). Call open_fitnmeal_workbench(tab="insights") to update the side panel right away.`,
+                ...notes,
+              ].join("\n"),
+            },
+          ],
+        };
+      });
     },
   );
 
@@ -1762,50 +2142,52 @@ async function main(): Promise<void> {
       workout: ViewStoryBundle;
       diet: ViewStoryBundle;
     }) => {
-      const state = await store.readState();
-      const targetId = args.datasetId || state.activeDatasetId;
-      if (!targetId) {
-        return {
-          isError: true,
-          content: [{ type: "text", text: "There's no active dataset, so the briefing can't be saved." }],
+      return store.runExclusive(async () => {
+        const state = await store.readState();
+        const targetId = args.datasetId || state.activeDatasetId;
+        if (!targetId) {
+          return {
+            isError: true,
+            content: [{ type: "text" as const, text: "There's no active dataset, so the briefing can't be saved." }],
+          };
+        }
+        // Keep only the section keys each tab renders, and say which ones were dropped.
+        const ignored: string[] = [];
+        const clean = (view: keyof typeof EXPLAIN_KEYS, story: ViewStoryBundle): ViewStoryBundle => {
+          if (!story.explain) return story;
+          const allowed = EXPLAIN_KEYS[view] as readonly string[];
+          const explain = Object.fromEntries(
+            Object.entries(story.explain).filter(([k]) => {
+              if (allowed.includes(k)) return true;
+              ignored.push(`${view}.${k}`);
+              return false;
+            }),
+          );
+          return { ...story, explain };
         };
-      }
-      // Keep only the section keys each tab renders, and say which ones were dropped.
-      const ignored: string[] = [];
-      const clean = (view: keyof typeof EXPLAIN_KEYS, story: ViewStoryBundle): ViewStoryBundle => {
-        if (!story.explain) return story;
-        const allowed = EXPLAIN_KEYS[view] as readonly string[];
-        const explain = Object.fromEntries(
-          Object.entries(story.explain).filter(([k]) => {
-            if (allowed.includes(k)) return true;
-            ignored.push(`${view}.${k}`);
-            return false;
-          }),
-        );
-        return { ...story, explain };
-      };
-      const saved = await store.writeBriefing(
-        targetId,
-        {
-          comprehensive: clean("comprehensive", args.comprehensive),
-          workout: clean("workout", args.workout),
-          diet: clean("diet", args.diet),
-        },
-        args.glance,
-      );
-      return {
-        content: [
+        const saved = await store.writeBriefing(
+          targetId,
           {
-            type: "text",
-            text: [
-              `AI briefing saved for dataset ${saved.datasetId}. The workbench UI updates automatically.`,
-              ignored.length ? `Unknown explain keys were ignored: ${ignored.join(", ")}` : "",
-            ]
-              .filter(Boolean)
-              .join("\n"),
+            comprehensive: clean("comprehensive", args.comprehensive),
+            workout: clean("workout", args.workout),
+            diet: clean("diet", args.diet),
           },
-        ],
-      };
+          args.glance,
+        );
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: [
+                `AI briefing saved for dataset ${saved.datasetId}. The workbench UI updates automatically.`,
+                ignored.length ? `Unknown explain keys were ignored: ${ignored.join(", ")}` : "",
+              ]
+                .filter(Boolean)
+                .join("\n"),
+            },
+          ],
+        };
+      });
     },
   );
 

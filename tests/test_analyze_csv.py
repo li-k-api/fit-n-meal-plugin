@@ -274,6 +274,15 @@ class AnalyzeCsvTest(unittest.TestCase):
             main([str(self._metric_csv()), "--format", "json", "--profile-json", str(profile_path)])
         out = json.loads(buf.getvalue())
         self.assertEqual(out["daily_metrics"]["summary"]["stress"]["avg"], 2.5)
+        self.assertTrue(out["profile_applied"]["used"])
+
+        inline_buf = io.StringIO()
+        inline_json = json.dumps(self.PROFILE, ensure_ascii=False)
+        with contextlib.redirect_stdout(inline_buf):
+            main([str(self._metric_csv()), "--format", "json", "--profile-json", inline_json])
+        inline_out = json.loads(inline_buf.getvalue())
+        self.assertEqual(inline_out["daily_metrics"]["summary"]["stress"]["avg"], 2.5)
+        self.assertTrue(inline_out["profile_applied"]["used"])
 
 
 if __name__ == "__main__":

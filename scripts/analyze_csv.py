@@ -1691,6 +1691,22 @@ def _read_json_arg(value: str) -> Any:
     return json.loads(text)
 
 
+def _read_profile_arg(value: str | None) -> dict[str, Any] | None:
+    """A profile JSON object given as a file path, `@path`, or inline `{...}` JSON."""
+    if not value:
+        return None
+    stripped = value.lstrip()
+    if stripped.startswith("{"):
+        try:
+            if Path(value).exists():
+                return json.loads(Path(value).read_text(encoding="utf-8"))
+        except OSError:
+            pass
+        return json.loads(stripped)
+    path = Path(value[1:] if value.startswith("@") else value)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Analyze Fit&Meal exported monthly CSV.")
     parser.add_argument("csv_path", nargs="?", help="Path to Fit&Meal exported CSV file")
@@ -1762,7 +1778,7 @@ def main(argv: list[str] | None = None) -> int:
 def _run(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: list[str] | None) -> int:
 
     def load_review_profile(base: dict[str, Any] | None) -> dict[str, Any] | None:
-        extra = json.loads(Path(args.review_profile_json).read_text(encoding="utf-8")) if args.review_profile_json else None
+        extra = _read_profile_arg(args.review_profile_json)
         merged = {**(base or {}), **(extra or {})}
         return merged or None
 
@@ -1790,11 +1806,11 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: list[s
         history_dir = Path(args.history_dir)
         try:
             if args.review_month:
-                base = json.loads(Path(args.profile_json).read_text(encoding="utf-8")) if args.profile_json else None
+                base = _read_profile_arg(args.profile_json)
                 out = {"monthly_review": monthly_review.review_for_month(history_dir, args.review_month, load_review_profile(base))}
                 code = 0 if "error" not in out["monthly_review"] else 1
             elif args.adopt is not None:
-                base = json.loads(Path(args.profile_json).read_text(encoding="utf-8")) if args.profile_json else None
+                base = _read_profile_arg(args.profile_json)
                 out = monthly_review.adopt_from_cli(
                     history_dir, args.adopt, load_review_profile(base), source_month=args.commit_month, reason=args.adopt_reason
                 )
@@ -1832,9 +1848,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: list[s
     if not args.csv_path:
         parser.error("csv_path is required (unless --list-metrics or --commit)")
 
-    profile = None
-    if args.profile_json:
-        profile = json.loads(Path(args.profile_json).read_text(encoding="utf-8"))
+    profile = _read_profile_arg(args.profile_json)
     result = analyze_csv(args.csv_path, profile)
 
     if args.history_dir:
