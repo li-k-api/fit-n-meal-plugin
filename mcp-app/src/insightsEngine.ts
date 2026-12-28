@@ -1,4 +1,5 @@
-import { TRIGGER_LABELS, fmtInt, fmtNum, fmtSigned } from "./charts/shared";
+import { fmtInt, fmtNum, fmtSigned } from "./charts/shared";
+import { TRIGGER_LABELS } from "./utils";
 import { codeLabel, josa, tr } from "./i18n";
 import { rankNutrientBottlenecks, rankNutrientsByWeakness } from "./nutrients";
 

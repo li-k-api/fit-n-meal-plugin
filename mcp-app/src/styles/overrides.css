@@ -1,0 +1,149 @@
+/* Side-Pane Compact Polishing */
+@container (max-width: 460px) {
+  .theme-btn {
+    padding: 0 6px;
+    font-size: 0.74rem;
+  }
+
+  .diet-nut-row {
+    grid-template-columns: 68px 1fr auto;
+    gap: 6px;
+  }
+
+  .pattern-row {
+    grid-template-columns: 88px 1fr 64px;
+  }
+
+  .section-box,
+  .insight-card {
+    padding: 13px 13px;
+  }
+}
+
+/* Forced Colors / High Contrast Mode Support */
+@media (forced-colors: active) {
+  .wb-shell[data-mode="rail"] .nav-item[data-tip]:is(:hover, :focus-visible)::after,
+  .wb-shell[data-mode="rail"] .wb-side-toggle[data-tip]:is(:hover, :focus-visible)::after {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .btn-primary,
+.btn-danger,
+.ds-confirm,
+.nav-item[aria-current="page"],
+.insight-card.is-new,
+.pf-custom-chip,
+.pf-notice,
+.goal-tag,
+.ds-row[aria-current="true"],
+.file-chip[data-open],
+.persona-option[aria-checked="true"],
+.chip-toggle[aria-pressed="true"],
+.theme-btn[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .nav-badge,
+.dm-spark polyline,
+.fc-dot,
+.pf-dot.is-filled,
+.meter-fill,
+.meter-fill.is-attention,
+.meter-fill.is-positive,
+.window-bar-fill {
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  .domain-pill {
+    border: 1px solid CanvasText;
+  }
+
+  .meter-track,
+  .window-bar-track {
+    border: 1px solid CanvasText;
+  }
+
+  .chart-line-ma {
+    stroke: Highlight;
+  }
+
+  .chart-line-raw {
+    stroke: CanvasText;
+  }
+
+  .chart-crosshair,
+  .tl-band-active {
+    stroke: Highlight;
+  }
+
+  .sub-seg-btn[aria-pressed="true"],
+  .ex-row[aria-pressed="true"] {
+    border: 2px solid Highlight;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .heat-cell.is-flagged,
+  .bubble-tired,
+  .div-bar-warn,
+  .lag-fill-sym.is-elevated {
+    border: 2px solid Highlight;
+    fill: Highlight;
+    background: Highlight;
+  }
+
+  .rv-meter-fill {
+    background: Highlight;
+  }
+
+  .rv-spark polyline,
+  .rv-spark-dot {
+    stroke: Highlight;
+  }
+
+  .gl-bar,
+  .gl-nscale-dot,
+  .gl-cmp-track i {
+    fill: Highlight;
+    background: Highlight;
+  }
+
+  .gl-nscale {
+    background: Canvas;
+    outline: 1px solid CanvasText;
+  }
+
+  .gl-nscale-zone,
+  .gl-nscale-mid {
+    background: GrayText;
+  }
+
+  .gl-wline,
+  .gl-wend {
+    stroke: CanvasText;
+  }
+
+  .gl-warea,
+  .gl-band {
+    fill: none;
+  }
+
+  .gl-wline {
+    stroke: Highlight;
+  }
+
+  .ov-tab[aria-selected="true"] {
+    border: 2px solid Highlight;
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .dt-wk-track i {
+    background: Highlight;
+  }
+}

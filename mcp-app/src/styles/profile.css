@@ -1,0 +1,509 @@
+/* Profile goals on KPIs and charts (6-3A): text + small chip, never color alone */
+.stat-goal {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 0.74rem;
+  color: var(--ink-secondary);
+}
+
+.goal-tag {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border: 1px solid var(--accent-border);
+  border-radius: 5px;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font-size: 0.66rem;
+  font-weight: 700;
+  vertical-align: 1px;
+}
+
+.goal-prompt {
+  font-size: 0.74rem;
+}
+
+/* Daily-log metrics (6-3B) */
+.dm-block {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 11px;
+  background: var(--bg-subtle);
+}
+
+.dm-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.dm-row {
+  display: grid;
+  grid-template-columns: 72px minmax(80px, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.78rem;
+}
+
+.dm-label {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.dm-spark {
+  width: 100%;
+  height: 28px;
+  overflow: visible;
+}
+
+.dm-spark polyline,
+.dm-spark line {
+  fill: none;
+  stroke: var(--accent-fill);
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.dm-stat,
+.dm-yn {
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.dm-yn {
+  grid-column: 2 / -1;
+}
+
+@container (max-width: 460px) {
+  .dm-row {
+    grid-template-columns: 56px minmax(60px, 1fr);
+  }
+
+  .dm-stat {
+    grid-column: 1 / -1;
+  }
+}
+
+/* Profile Screen (6-2) */
+.pf-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pf-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pf-header-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.pf-dirty {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--state-attention);
+  font-weight: 600;
+}
+
+.pf-dirty::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.pf-dirty[hidden] {
+  display: none;
+}
+
+.pf-header-actions,
+.pf-notice-actions,
+.pf-copy-row,
+.pf-metric-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pf-header-actions {
+  gap: 8px;
+}
+
+.pf-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-border);
+  border-radius: 11px;
+  background: var(--accent-subtle);
+  color: var(--ink-primary);
+  font-size: 0.82rem;
+}
+
+.pf-notice > span {
+  flex: 1 1 260px;
+}
+
+.pf-notice.is-attention {
+  border-color: var(--state-attention-border);
+  background: var(--state-attention-tint);
+}
+
+.pf-notice.is-error {
+  border-color: var(--state-critical-border);
+  background: var(--state-critical-tint);
+  color: var(--state-critical);
+}
+
+.pf-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.pf-index {
+  display: none;
+}
+
+@container (min-width: 760px) {
+  .pf-layout {
+    grid-template-columns: 168px minmax(0, 1fr);
+  }
+
+  .pf-index {
+    display: block;
+    position: sticky;
+    top: 14px;
+  }
+}
+
+.pf-index ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pf-index-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--ink-secondary);
+  font-size: 0.82rem;
+  text-decoration: none;
+}
+
+.pf-index-link:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.pf-dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--rule-strong);
+}
+
+.pf-dot.is-filled {
+  background: var(--state-positive);
+  box-shadow: none;
+}
+
+.pf-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pf-section.section-box {
+  padding: 0;
+  scroll-margin-top: 12px;
+}
+
+.pf-section-head {
+  margin: 0;
+  font-size: inherit;
+}
+
+.pf-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 13px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pf-section-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pf-section-sum {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  text-align: right;
+}
+
+.pf-chev {
+  display: inline-flex;
+  color: var(--ink-muted);
+}
+
+.pf-section[data-open="false"] .pf-chev {
+  transform: rotate(-90deg);
+}
+
+.pf-section[data-open="false"] .pf-section-body {
+  display: none;
+}
+
+.pf-section-body {
+  display: grid;
+  gap: 16px;
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.pf-extra.section-box {
+  padding: 14px 16px;
+}
+
+.pf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.pf-label {
+  padding: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.pf-optional {
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.pf-auto {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font-size: 0.7rem;
+}
+
+.pf-input-unit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pf-num {
+  width: 96px;
+}
+
+.pf-unit,
+.pf-tilde {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.pf-readonly {
+  align-self: flex-start;
+  padding: 6px 10px;
+  border: 1px dashed var(--rule-strong);
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  font-size: 0.86rem;
+}
+
+.pf-error {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--state-critical);
+}
+
+.pf-segment {
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+
+.pf-chips {
+  align-items: center;
+  margin-top: 0;
+}
+
+.pf-custom-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.pf-chip-x {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.pf-chip-x:hover {
+  background: var(--bg-hover);
+}
+
+.pf-chip-x svg {
+  width: 12px;
+  height: 12px;
+}
+
+.pf-chip-add {
+  width: 200px;
+  padding: 5px 10px;
+  font-size: 0.8rem;
+}
+
+.pf-metrics {
+  display: grid;
+  gap: 2px;
+  max-width: 420px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pf-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+
+.pf-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
+.pf-check.is-custom {
+  padding-left: 24px;
+  cursor: default;
+}
+
+.pf-scale {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.pf-metric-add .text-input {
+  width: 180px;
+  padding: 5px 10px;
+  font-size: 0.8rem;
+}
+
+.pf-metric-add .pf-select {
+  width: auto;
+}
+
+.pf-preview {
+  font-family: var(--font-mono);
+  background: var(--bg-subtle);
+}
+
+.pf-hint {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.pf-memo.text-area {
+  min-height: 76px;
+  font-family: var(--font-sans);
+  font-size: 0.84rem;
+}
+
+.pf-markdown {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pf-markdown-text.text-area {
+  min-height: 440px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pf-chev {
+    transition: transform 140ms ease;
+  }
+}

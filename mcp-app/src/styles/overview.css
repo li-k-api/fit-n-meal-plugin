@@ -1,0 +1,598 @@
+/* ─── 자세히 보기 sections (detailView.ts) ───────────────────── */
+.dt-section .step-question:focus {
+  outline: none;
+}
+
+.dt-section .step-question:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.dt-explain {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  grid-template-columns: 1fr;
+}
+
+@container (min-width: 680px) {
+  .dt-explain {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.dt-explain-src,
+.gl-src {
+  justify-self: start;
+  align-self: start;
+  padding: 1px 7px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.dt-explain-src {
+  grid-column: 1 / -1;
+}
+
+.gl-src {
+  margin-bottom: 4px;
+}
+
+.dt-explain > div {
+  padding: 10px 12px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 10px;
+  background: var(--bg-paper);
+}
+
+.dt-explain b {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.dt-explain p {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.6;
+  color: var(--ink-primary);
+}
+
+.dt-weeks {
+  display: grid;
+  gap: 8px;
+}
+
+.dt-wk {
+  display: grid;
+  grid-template-columns: minmax(130px, 170px) minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.8rem;
+}
+
+.dt-wk-label {
+  color: var(--ink-secondary);
+}
+
+.dt-wk-track {
+  position: relative;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--bg-track);
+}
+
+.dt-wk-track i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: var(--accent-fill);
+}
+
+.dt-wk-track i.is-partial {
+  opacity: 0.45;
+}
+
+.dt-wk-goal {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--ink-secondary);
+}
+
+.dt-wk-count {
+  text-align: right;
+  font-weight: 700;
+}
+
+.dt-weeks-legend {
+  margin: 8px 0 0;
+  font-size: 0.74rem;
+}
+
+.dt-conclusions {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.dt-conclusion {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.dt-conclusion:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.dt-conclusion-no {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.dt-conclusion-title {
+  margin: 0;
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.dt-conclusion-reason,
+.dt-conclusion-action {
+  margin: 3px 0 0;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+.dt-conclusion-action strong {
+  margin-right: 4px;
+  color: var(--accent-text);
+}
+
+@container (max-width: 460px) {
+  .dt-wk {
+    grid-template-columns: minmax(0, 1fr) 44px;
+  }
+
+  .dt-wk-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+/* ─── 개요 toggle + 한눈에 보기 (glanceView.ts) ────────────────
+   Cards carry one big number, one small chart and one line; states are written out in badges. */
+.ov-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 14px;
+}
+
+.ov-ai {
+  margin-left: auto;
+  font-size: 0.76rem;
+}
+
+.ov-ai.is-loading {
+  color: var(--ink-muted);
+}
+
+.ov-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ov-tab {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ov-tab:hover {
+  color: var(--ink-primary);
+}
+
+.ov-tab[aria-selected="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+
+.gl {
+  display: grid;
+  gap: 12px;
+}
+
+.gl-tiles {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr;
+}
+
+@container (min-width: 680px) {
+  .gl-tiles {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.gl-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 14px;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.gl-headline {
+  margin: 0;
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.gl-sub {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.gl-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.gl-big {
+  margin: 4px 0 0;
+  font-size: 1.7rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.gl-big small {
+  margin-left: 2px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.gl-mini {
+  display: block;
+  width: 100%;
+  height: 34px;
+  margin-top: 8px;
+  overflow: visible;
+}
+
+.gl-line {
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+  color: var(--ink-secondary);
+}
+
+.gl-more {
+  align-self: flex-start;
+  margin-top: 8px;
+  font-size: 0.78rem;
+  text-decoration: none;
+}
+
+.gl-goal-link {
+  margin-top: 6px;
+  font-size: 0.78rem;
+}
+
+/* Weight tile chart (glanceView.ts weightMini): 7-day line, soft area, faint daily dots, end marker. */
+.gl-wchart {
+  position: relative;
+  margin-top: 12px;
+  color: var(--domain-weight-mark);
+}
+
+.gl-wsvg {
+  display: block;
+  width: 100%;
+  height: 76px;
+  overflow: visible;
+}
+
+.gl-wline {
+  stroke: currentColor;
+  stroke-width: 2.25;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.gl-wraw {
+  stroke: var(--rule-strong);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  opacity: 0.45;
+}
+
+.gl-wend-ring {
+  stroke: var(--bg-surface);
+  stroke-width: 12;
+  stroke-linecap: round;
+}
+
+.gl-wend {
+  stroke: currentColor;
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+.gl-band {
+  fill: currentColor;
+  fill-opacity: 0.07;
+}
+
+.gl-band-edge {
+  stroke: currentColor;
+  stroke-opacity: 0.35;
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.gl-wtarget {
+  position: absolute;
+  right: 0;
+  transform: translateY(-100%);
+  padding: 0 0 2px 6px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.gl-wedge {
+  font-weight: 600;
+  color: var(--domain-weight-mark);
+}
+
+.gl-waxis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 0.68rem;
+  color: var(--ink-muted);
+}
+
+.gl-bar {
+  fill: var(--accent-fill);
+}
+
+.gl-bar.is-partial {
+  opacity: 0.45;
+}
+
+.gl-goal {
+  stroke: var(--rule-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.gl-nbars {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.gl-nbar {
+  display: grid;
+  grid-template-columns: minmax(56px, auto) minmax(0, 1fr) 30px minmax(32px, auto);
+  align-items: center;
+  gap: 10px;
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+}
+
+.gl-nbar-value {
+  text-align: right;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.gl-nbar-state {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--state-positive);
+  white-space: nowrap;
+  text-align: right;
+}
+
+.gl-nbar-state.is-good {
+  color: var(--state-positive);
+}
+
+.gl-nbar-state.is-fair {
+  color: var(--ink-muted);
+}
+
+.gl-nbar-state.is-warn {
+  color: var(--state-attention);
+}
+
+/* 1–5 scale: shaded good side of `spec.ref`, a tick at `spec.ref`, and this month's value as a dot. */
+.gl-nscale {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-track);
+}
+
+.gl-nscale-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+  background: var(--accent-border);
+}
+
+.gl-nscale-mid {
+  position: absolute;
+  left: 50%;
+  top: -3px;
+  width: 1px;
+  height: 10px;
+  background: var(--rule-strong);
+}
+
+.gl-nscale-dot {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 999px;
+  background: var(--accent-fill);
+  box-shadow: 0 0 0 2px var(--bg-surface);
+}
+
+.gl-nscale-dot.is-fair {
+  background: var(--rule-strong);
+}
+
+.gl-nscale-dot.is-warn {
+  background: var(--state-attention-fill);
+}
+
+.gl-cmp {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.gl-cmp-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 160px) minmax(0, 1fr) 62px;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.8rem;
+}
+
+.gl-cmp-row .num {
+  text-align: right;
+  font-weight: 700;
+}
+
+.gl-cmp-track {
+  position: relative;
+  height: 12px;
+  border-radius: 4px;
+  background: var(--bg-track);
+}
+
+.gl-cmp-track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  background: var(--accent-fill);
+}
+
+.gl-cmp-track i.is-warn {
+  background: var(--state-attention-fill);
+}
+
+.gl-cmp-zero {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  left: 50%;
+  width: 1px;
+  background: var(--rule-strong);
+}
+
+.gl-picks {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gl-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.gl-pick-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-width: 0;
+}
+
+.gl-pick:first-child {
+  border-top: 0;
+}
+
+.gl-pick-title {
+  font-weight: 600;
+  font-size: 0.86rem;
+}
+
+.gl-pick-meta {
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+
+.gl-data {
+  margin: 2px 0 0;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+@container (max-width: 460px) {
+  .gl-cmp-row {
+    grid-template-columns: minmax(0, 1fr) 62px;
+  }
+
+  .gl-cmp-row .gl-cmp-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}

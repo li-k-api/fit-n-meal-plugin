@@ -1,0 +1,305 @@
+/* ─── Monthly review (monthlyReview.ts) ───────────────────────
+   Status is always written out (달성 · 부분 달성 · 미달 · 데이터 부족); colour only repeats it. */
+.mini-pill.is-accent {
+  border-color: var(--accent-border);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+
+.mini-pill svg {
+  width: 12px;
+  height: 12px;
+  margin-right: 2px;
+}
+
+.rv-notice {
+  margin-bottom: 12px;
+}
+
+/* 이달의 약속: one status sentence and the coaching button. */
+.rv-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rv-head-main {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.rv-headline {
+  margin: 0;
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.rv-head-sub {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+}
+
+.rv-head-hint {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.rv-card-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.rv-sub-label {
+  margin: 10px 0 2px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.rv-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.rv-pick-text {
+  min-width: 0;
+}
+
+.rv-empty {
+  margin: 4px 0 0;
+  font-size: 0.82rem;
+}
+
+.rv-section .section-head {
+  align-items: center;
+}
+
+.rv-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rv-row {
+  padding: 10px 0;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.rv-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.rv-row-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rv-row-title {
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+
+.rv-row-meta {
+  margin-top: 4px;
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+}
+
+.rv-row-meta strong {
+  color: var(--ink-primary);
+}
+
+.rv-row-actions,
+.rv-row-extra {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.rv-meter {
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 999px;
+  background: var(--bg-track);
+  overflow: hidden;
+}
+
+.rv-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-fill);
+}
+
+.rv-meter-fill.is-good {
+  background: var(--state-positive);
+}
+
+.rv-meter-fill.is-warn {
+  background: var(--state-attention-fill);
+}
+
+.rv-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.rv-edit-input {
+  width: 96px;
+  min-height: 30px;
+  padding: 4px 8px;
+}
+
+.rv-edit-op {
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.rv-trend-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rv-trend {
+  display: grid;
+  grid-template-columns: minmax(96px, 1.2fr) minmax(60px, 2fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--rule-hairline);
+  font-size: 0.8rem;
+}
+
+.rv-trend:first-child {
+  border-top: 0;
+}
+
+.rv-trend-label {
+  color: var(--ink-secondary);
+}
+
+.rv-trend-value {
+  font-weight: 700;
+  text-align: right;
+}
+
+.rv-trend-change {
+  min-width: 46px;
+  text-align: right;
+}
+
+.rv-spark {
+  width: 100%;
+  height: 26px;
+  overflow: visible;
+}
+
+.rv-spark polyline {
+  stroke: var(--accent-fill);
+  stroke-width: 2;
+}
+
+.rv-spark-dot {
+  stroke: var(--accent-fill);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+/* 흐름 card: weight pace as one row (label · rate · verdict) and a short line under it. */
+.rv-pace-block {
+  padding-bottom: 10px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--rule-hairline);
+}
+
+.rv-pace-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.rv-pace-row .rv-trend-label {
+  flex: 1 1 auto;
+}
+
+.rv-pace-rate {
+  font-size: 0.95rem;
+}
+
+.rv-pace-line {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-secondary);
+}
+
+.rv-warn {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+  color: var(--state-attention);
+}
+
+.rv-warn svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.rv-foot {
+  margin: 8px 0 0;
+  font-size: 0.75rem;
+}
+
+.rv-month-block + .rv-month-block {
+  margin-top: 14px;
+}
+
+.rv-month-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 0.86rem;
+}
+
+.rv-insight {
+  margin: 12px 0 0;
+  padding: 12px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 10px;
+  background: var(--bg-paper);
+}
+
+@container (max-width: 460px) {
+  .rv-trend {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .rv-trend .rv-spark {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .rv-trend-change {
+    grid-column: 2;
+  }
+}

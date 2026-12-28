@@ -6,15 +6,7 @@
  * to http:// and https://.
  */
 import { tr } from "./i18n";
-
-function esc(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+import { esc } from "./utils";
 
 function renderInline(raw: string): string {
   const codes: string[] = [];

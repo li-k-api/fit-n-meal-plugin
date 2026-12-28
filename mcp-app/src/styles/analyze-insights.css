@@ -1,0 +1,408 @@
+/* Interactive Analysis Launcher */
+.persona-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+@container (min-width: 520px) {
+  .persona-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.persona-option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 13px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.persona-option:hover {
+  border-color: var(--rule-strong);
+  background: var(--bg-subtle);
+}
+
+.persona-option[aria-checked="true"] {
+  border-color: var(--accent-border);
+  background: var(--accent-subtle);
+}
+
+.persona-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+.persona-option[aria-checked="true"] .persona-name {
+  color: var(--accent-text);
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+/* Insight Cards & Knowledge Q&A */
+.insight-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.insight-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--rule-hairline);
+  border-radius: 14px;
+  box-shadow: var(--shadow-card);
+  padding: 15px 16px;
+}
+
+/* Newly arrived insight: "새 결과" tag until the user leaves the screen; one-shot ring on arrival. */
+.insight-card.is-new {
+  border-color: var(--accent-border);
+}
+
+.tag-new {
+  border-color: var(--accent-border);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .insight-card.is-flash {
+    animation: insight-flash 3s ease-out 1;
+  }
+}
+
+@keyframes insight-flash {
+  0%,
+  35% {
+    border-color: var(--accent-fill);
+    box-shadow: 0 0 0 3px var(--accent-border);
+  }
+  100% {
+    border-color: var(--accent-border);
+    box-shadow: var(--shadow-card);
+  }
+}
+
+.insight-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.tag::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent-fill);
+}
+
+.tag.is-trainer::before {
+  background: var(--domain-workout);
+}
+
+.tag.is-nutrition {
+  border-color: var(--accent-border);
+  background: var(--accent-subtle);
+  color: var(--accent-text);
+}
+
+.tag.is-nutrition::before {
+  background: var(--domain-diet);
+}
+
+.tag.is-overview::before {
+  background: var(--domain-weight);
+}
+
+.ins-meta-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.insight-title {
+  margin: 8px 0 4px;
+  font-size: 0.98rem;
+  font-weight: 700;
+  text-wrap: pretty;
+}
+
+.ins-summary {
+  margin: 0;
+  color: var(--ink-secondary);
+}
+
+.ins-summary.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Highlight labels only ("어깨 볼륨 결손"), the full sentences live behind 자세히. */
+.ins-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ins-keywords li {
+  padding: 2px 9px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.78rem;
+}
+
+.ins-more {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.highlight-list {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  color: var(--ink-secondary);
+}
+
+.highlight-list li {
+  margin: 3px 0;
+}
+
+.highlight-list strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.insight-markdown {
+  margin-top: 8px;
+  font-size: 0.84rem;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.insight-markdown > :first-child {
+  margin-top: 0;
+}
+
+.insight-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.insight-markdown h4,
+.insight-markdown h5,
+.insight-markdown h6 {
+  margin: 12px 0 6px;
+  color: var(--ink-primary);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.insight-markdown h4 {
+  font-size: 0.92rem;
+}
+
+.insight-markdown h5 {
+  font-size: 0.87rem;
+}
+
+.insight-markdown h6 {
+  font-size: 0.83rem;
+}
+
+.insight-markdown p {
+  margin: 6px 0;
+}
+
+.insight-markdown ul,
+.insight-markdown ol {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.insight-markdown li {
+  margin: 3px 0;
+}
+
+.insight-markdown strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.insight-markdown code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+.insight-markdown pre {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--rule-hairline);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  overflow-x: auto;
+}
+
+.insight-markdown pre code {
+  padding: 0;
+  background: transparent;
+  white-space: pre;
+}
+
+.insight-markdown blockquote {
+  margin: 8px 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--accent-border);
+  color: var(--ink-muted);
+}
+
+.insight-markdown hr {
+  margin: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.insight-markdown a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.insight-markdown .md-table-wrap {
+  margin: 8px 0;
+}
+
+.insight-markdown .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.insight-markdown .md-table th,
+.insight-markdown .md-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rule-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+.insight-markdown .md-table th {
+  color: var(--ink-primary);
+  font-weight: 600;
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+
+.insight-markdown .md-table .md-align-center {
+  text-align: center;
+}
+
+.insight-markdown .md-table .md-align-right {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 10px -6px 0;
+}
+
+.qa-box {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule-hairline);
+}
+
+.ins-questions {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.ins-question {
+  display: block;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 0.84rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ins-question:hover {
+  background: var(--accent-subtle);
+}
+
+.ins-question:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: -2px;
+}
+
+.qa-input-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qa-input-row .text-input {
+  flex: 1 1 200px;
+}

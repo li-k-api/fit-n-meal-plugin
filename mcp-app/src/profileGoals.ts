@@ -4,6 +4,7 @@
  */
 import { tr } from "./i18n";
 import type { ProfileData } from "./profileForm";
+import { esc } from "./utils";
 
 /** Profile diet.improve keys → nutrient keys of the diet balance chart. */
 const IMPROVE_TO_NUTRIENT: Record<string, string> = {
@@ -20,14 +21,6 @@ export function focusBodyParts(profile: ProfileData | undefined): Set<string> {
 
 export function goalNutrients(profile: ProfileData | undefined): Set<string> {
   return new Set((profile?.diet?.improve ?? []).map((v) => IMPROVE_TO_NUTRIENT[v]).filter(Boolean));
-}
-
-function esc(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
 }
 
 /** Link that opens the profile screen at a section when a goal is missing. */

@@ -1,37 +1,29 @@
 /**
- * Profile editing screen (6-2). Mirrors the server schema in mcp-server/src/profile.ts.
+ * Profile editing screen (6-2). Uses the shared schema bounds in `shared/profileSchema.ts`
+ * (same source of truth as `mcp-server/src/profile.ts`).
  *
  * Editing happens on a draft copy of the payload. Typing updates the draft without re-rendering
  * (so the caret never jumps); structural changes (chips, segments, metrics) re-render and the
- * caller restores focus via `data-focus-key`. Saving and navigation guards live in main.ts.
+ * caller restores focus via `data-focus-key`. Saving and navigation guards live in hostBridge.ts.
  */
+import {
+  PROFILE_BOUNDS,
+  validateNumberInBounds,
+  validateRangeInBounds,
+  type CoachingProfile as ProfileData,
+  type DailyLogMetric as Metric,
+  type MemoKey,
+  type MetricScale,
+  type NumericBounds,
+  type ProfileMemos as Memos,
+} from "../../shared/profileSchema";
 import { icons } from "./icons";
 import { tr } from "./i18n";
+import { esc } from "./utils";
 
-/* ─── Types (mirror of the server schema) ───────────────────── */
+/* ─── Types (re-exported from shared/profileSchema.ts) ─────── */
 
-export type MetricScale = "1-5" | "h" | "yn";
-export interface Metric {
-  key: string;
-  label?: string;
-  scale: MetricScale;
-}
-export interface ProfileData {
-  body?: { height_cm?: number; goal?: string; target_weight_kg?: [number, number]; focus?: string[] };
-  training?: {
-    days_per_week?: number;
-    session_min?: [number, number];
-    equipment?: string[];
-    split?: number;
-    limits?: string[];
-  };
-  skin?: { areas?: string[]; type?: string; status?: string };
-  condition?: { triggers?: string[] };
-  diet?: { restrictions?: string[]; fixed_meals?: string[]; improve?: string[] };
-  daily_log?: { metrics?: Metric[] };
-}
-export type MemoKey = "body" | "training" | "skin" | "diet" | "daily_log";
-export type Memos = Partial<Record<MemoKey | "extra", string>>;
+export type { Memos, Metric, MetricScale, MemoKey, ProfileData };
 export type SectionId = MemoKey;
 
 export interface ProfileDraft {
@@ -201,11 +193,11 @@ function setPath(profile: ProfileData, path: string, value: unknown): void {
 /* ─── Field definitions ─────────────────────────────────────── */
 
 type Field =
-  | { kind: "number"; path: string; label: string; unit: string; min: number; max: number; step?: number }
-  | { kind: "range"; path: string; label: string; unit: string; min: number; max: number; step?: number }
+  | { kind: "number"; path: string; label: string; unit: string; bounds: NumericBounds; step?: number }
+  | { kind: "range"; path: string; label: string; unit: string; bounds: NumericBounds; step?: number }
   | { kind: "segment"; path: string; label: string; options: Option[]; numeric?: boolean }
   | { kind: "chips"; path: string; label: string; options: Option[]; custom?: string }
-  | { kind: "text"; path: string; label: string; suggestions?: string[]; placeholder?: string }
+  | { kind: "text"; path: string; label: string; maxLen: number; suggestions?: string[]; placeholder?: string }
   | { kind: "weight" }
   | { kind: "metrics" };
 
@@ -216,10 +208,10 @@ function sectionDefs(): Array<{ id: SectionId; title: string; fields: Field[] }>
       id: "body",
       title: tr("신체 · 목표", "Body · goal"),
       fields: [
-        { kind: "number", path: "body.height_cm", label: tr("키", "Height"), unit: "cm", min: 100, max: 250 },
+        { kind: "number", path: "body.height_cm", label: tr("키", "Height"), unit: "cm", bounds: PROFILE_BOUNDS.height_cm },
         { kind: "weight" },
         { kind: "segment", path: "body.goal", label: tr("목표 방향", "Goal"), options: goals() },
-        { kind: "range", path: "body.target_weight_kg", label: tr("목표 체중 범위", "Goal weight range"), unit: "kg", min: 30, max: 250, step: 0.5 },
+        { kind: "range", path: "body.target_weight_kg", label: tr("목표 체중 범위", "Goal weight range"), unit: "kg", bounds: PROFILE_BOUNDS.target_weight_kg, step: 0.5 },
         { kind: "chips", path: "body.focus", label: tr("중점 부위", "Focus areas"), options: focusOptions(), custom: tr("부위 직접 입력", "Add a body part") },
       ],
     },
@@ -228,7 +220,7 @@ function sectionDefs(): Array<{ id: SectionId; title: string; fields: Field[] }>
       title: tr("운동 환경", "Training"),
       fields: [
         { kind: "segment", path: "training.days_per_week", label: tr("주당 운동 횟수", "Workouts per week"), options: days(), numeric: true },
-        { kind: "range", path: "training.session_min", label: tr("1회 운동 시간", "Session length"), unit: tr("분", "min"), min: 5, max: 300, step: 5 },
+        { kind: "range", path: "training.session_min", label: tr("1회 운동 시간", "Session length"), unit: tr("분", "min"), bounds: PROFILE_BOUNDS.session_min, step: 5 },
         { kind: "segment", path: "training.split", label: tr("분할 방식", "Split"), options: splits(), numeric: true },
         { kind: "chips", path: "training.equipment", label: tr("주로 쓰는 장비", "Main equipment"), options: equipment(), custom: tr("장비 직접 입력", "Add equipment") },
         { kind: "chips", path: "training.limits", label: tr("부상 · 주의 부위", "Injuries · areas to protect"), options: limits(), custom: tr("부위 직접 입력", "Add an area") },
@@ -239,7 +231,7 @@ function sectionDefs(): Array<{ id: SectionId; title: string; fields: Field[] }>
       title: tr("피부 · 컨디션", "Skin · condition"),
       fields: [
         { kind: "chips", path: "skin.areas", label: tr("피부 이슈 부위", "Skin problem areas"), options: skinAreas(), custom: tr("부위 직접 입력", "Add an area") },
-        { kind: "text", path: "skin.type", label: tr("유형", "Type"), suggestions: skinTypes(), placeholder: tr("예: 습진", "e.g. eczema") },
+        { kind: "text", path: "skin.type", label: tr("유형", "Type"), maxLen: PROFILE_BOUNDS.skin_type_max_len, suggestions: skinTypes(), placeholder: tr("예: 습진", "e.g. eczema") },
         { kind: "segment", path: "skin.status", label: tr("현재 상태", "Current state"), options: skinStatus() },
         { kind: "chips", path: "condition.triggers", label: tr("알려진 트리거", "Known triggers"), options: triggers(), custom: tr("트리거 직접 입력", "Add a trigger") },
       ],
@@ -327,7 +319,13 @@ export function dailyLogFormat(metrics: Metric[]): { format: string; example: st
   return { format: fmt.join(", "), example: ex.join(", ") };
 }
 
-/* ─── Validation (client side, mirrors the server ranges) ───── */
+/* ─── Validation (client side, uses shared/profileSchema.ts) ───── */
+
+function formatBoundsError(code: ReturnType<typeof validateNumberInBounds>, bounds: NumericBounds): string {
+  if (code === "order") return tr("앞 값이 뒤 값보다 클 수 없습니다.", "The first value can't be larger than the second.");
+  if (code === "integer") return tr(`${bounds.min}–${bounds.max} 사이 정수를 입력하세요.`, `Enter a whole number from ${bounds.min} to ${bounds.max}.`);
+  return tr(`${bounds.min}–${bounds.max} 사이 숫자를 입력하세요.`, `Enter a number from ${bounds.min} to ${bounds.max}.`);
+}
 
 export function validateDraft(draft: ProfileDraft): Record<string, string> {
   const errors: Record<string, string> = {};
@@ -336,8 +334,8 @@ export function validateDraft(draft: ProfileDraft): Record<string, string> {
       if (f.kind === "number") {
         const raw = draft.raw[f.path];
         if (raw === undefined || raw.trim() === "") continue;
-        const n = Number(raw);
-        if (!Number.isFinite(n) || n < f.min || n > f.max) errors[f.path] = tr(`${f.min}–${f.max} 사이 숫자를 입력하세요.`, `Enter a number from ${f.min} to ${f.max}.`);
+        const check = validateNumberInBounds(Number(raw), f.bounds);
+        if (check !== "ok") errors[f.path] = formatBoundsError(check, f.bounds);
       } else if (f.kind === "range") {
         const a = draft.raw[`${f.path}#0`];
         const b = draft.raw[`${f.path}#1`];
@@ -345,14 +343,37 @@ export function validateDraft(draft: ProfileDraft): Record<string, string> {
         const ta = (a ?? "").trim();
         const tb = (b ?? "").trim();
         if (!ta && !tb) continue;
-        const na = Number(ta);
-        const nb = Number(tb);
-        if (!ta || !tb) errors[f.path] = tr("두 값을 모두 입력하거나 둘 다 비우세요.", "Fill in both values or leave both empty.");
-        else if (![na, nb].every((n) => Number.isFinite(n) && n >= f.min && n <= f.max))
-          errors[f.path] = tr(`${f.min}–${f.max} 사이 숫자를 입력하세요.`, `Enter a number from ${f.min} to ${f.max}.`);
-        else if (na > nb) errors[f.path] = tr("앞 값이 뒤 값보다 클 수 없습니다.", "The first value can't be larger than the second.");
+        if (!ta || !tb) {
+          errors[f.path] = tr("두 값을 모두 입력하거나 둘 다 비우세요.", "Fill in both values or leave both empty.");
+        } else {
+          const check = validateRangeInBounds(Number(ta), Number(tb), f.bounds);
+          if (check !== "ok") errors[f.path] = formatBoundsError(check, f.bounds);
+        }
+      } else if (f.kind === "chips") {
+        const cur = (getPath(draft.profile, f.path) as string[] | undefined) ?? [];
+        if (cur.length > PROFILE_BOUNDS.max_list_items) {
+          errors[f.path] = tr(
+            `최대 ${PROFILE_BOUNDS.max_list_items}개까지 입력할 수 있습니다.`,
+            `You can add up to ${PROFILE_BOUNDS.max_list_items} items.`,
+          );
+        }
+      } else if (f.kind === "text") {
+        const value = (getPath(draft.profile, f.path) as string | undefined) ?? "";
+        if (value.length > f.maxLen) {
+          errors[f.path] = tr(
+            `최대 ${f.maxLen}자까지 입력할 수 있습니다.`,
+            `Enter at most ${f.maxLen} characters.`,
+          );
+        }
       }
     }
+  }
+  const metrics = draft.profile.daily_log?.metrics ?? [];
+  if (metrics.length > PROFILE_BOUNDS.max_metrics) {
+    errors["daily_log.metrics"] = tr(
+      `최대 ${PROFILE_BOUNDS.max_metrics}개까지 기록 항목을 추가할 수 있습니다.`,
+      `You can add up to ${PROFILE_BOUNDS.max_metrics} daily log items.`,
+    );
   }
   return errors;
 }
@@ -428,7 +449,7 @@ export function importFromMemos(draft: ProfileDraft): string[] {
   if (session) {
     const lo = Number(session[1]);
     const hi = Number(session[2]);
-    if (lo >= 5 && lo <= hi && hi <= 300) fill("training.session_min", [lo, hi]);
+    if (validateRangeInBounds(lo, hi, PROFILE_BOUNDS.session_min) === "ok") fill("training.session_min", [lo, hi]);
   }
   const split =
     /([2-5])\s*분할/.exec(text) ??
@@ -521,15 +542,6 @@ export function importFromMemos(draft: ProfileDraft): string[] {
 
 /* ─── Rendering ─────────────────────────────────────────────── */
 
-function esc(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 const fid = (path: string) => `pf-${path.replace(/[^a-z0-9]+/gi, "-")}`;
 
 function errorHtml(draft: ProfileDraft, path: string): string {
@@ -550,7 +562,7 @@ function renderField(draft: ProfileDraft, f: Field, ctx: RenderContext): string 
         <div class="pf-field">
           <label class="pf-label" for="${fid(f.path)}">${esc(f.label)}</label>
           <span class="pf-input-unit">
-            <input id="${fid(f.path)}" class="text-input pf-num" type="number" inputmode="decimal" min="${f.min}" max="${f.max}" step="${f.step ?? 1}"
+            <input id="${fid(f.path)}" class="text-input pf-num" type="number" inputmode="decimal" min="${f.bounds.min}" max="${f.bounds.max}" step="${f.step ?? 1}"
               value="${esc(value)}" data-pf-num="${f.path}" data-focus-key="num:${f.path}" ${errorAttrs(draft, f.path)} />
             <span class="pf-unit">${esc(f.unit)}</span>
           </span>
@@ -562,7 +574,7 @@ function renderField(draft: ProfileDraft, f: Field, ctx: RenderContext): string 
       const a = draft.raw[`${f.path}#0`] ?? (cur ? String(cur[0]) : "");
       const b = draft.raw[`${f.path}#1`] ?? (cur ? String(cur[1]) : "");
       const input = (idx: 0 | 1, value: string, aria: string) => `
-        <input class="text-input pf-num" type="number" inputmode="decimal" min="${f.min}" max="${f.max}" step="${f.step ?? 1}"
+        <input class="text-input pf-num" type="number" inputmode="decimal" min="${f.bounds.min}" max="${f.bounds.max}" step="${f.step ?? 1}"
           value="${esc(value)}" aria-label="${esc(f.label)} ${aria}" data-pf-range="${f.path}" data-idx="${idx}"
           data-focus-key="range:${f.path}:${idx}" ${errorAttrs(draft, f.path)} />`;
       return `
@@ -626,7 +638,7 @@ function renderField(draft: ProfileDraft, f: Field, ctx: RenderContext): string 
       return `
         <div class="pf-field">
           <label class="pf-label" for="${fid(f.path)}">${esc(f.label)}</label>
-          <input id="${fid(f.path)}" class="text-input pf-text" type="text" maxlength="40" value="${esc(value)}"
+          <input id="${fid(f.path)}" class="text-input pf-text" type="text" maxlength="${f.maxLen}" value="${esc(value)}"
             placeholder="${esc(f.placeholder ?? "")}" ${list ? `list="${list}"` : ""} data-pf-text="${f.path}"
             data-focus-key="text:${f.path}" ${errorAttrs(draft, f.path)} />
           ${list ? `<datalist id="${list}">${f.suggestions!.map((s) => `<option value="${esc(s)}"></option>`).join("")}</datalist>` : ""}
@@ -675,7 +687,7 @@ function renderMetrics(draft: ProfileDraft): string {
           .join("")}
       </ul>
       <div class="pf-metric-add">
-        <input class="text-input" type="text" maxlength="20" placeholder="${tr("항목 이름 (예: 두통)", "Item name (e.g. headache)")}" aria-label="${tr("추가할 항목 이름", "Name of the item to add")}"
+        <input class="text-input" type="text" maxlength="${PROFILE_BOUNDS.metric_label_max_len}" placeholder="${tr("항목 이름 (예: 두통)", "Item name (e.g. headache)")}" aria-label="${tr("추가할 항목 이름", "Name of the item to add")}"
           data-pf-metric-name data-focus-key="metricadd:name" />
         <select class="text-input pf-select" aria-label="${tr("추가할 항목 값 형식", "Value format of the item to add")}" data-pf-metric-scale data-focus-key="metricadd:scale">
           <option value="1-5">${scaleLabel("1-5")}</option><option value="h">${scaleLabel("h")}</option><option value="yn">${scaleLabel("yn")}</option>
@@ -891,200 +903,241 @@ function clearError(draft: ProfileDraft, path: string): void {
   });
 }
 
-export function bindProfileScreen(draft: ProfileDraft, h: ProfileHandlers): void {
+function setMetrics(draft: ProfileDraft, next: Metric[], h: ProfileHandlers): void {
+  setPath(draft.profile, "daily_log.metrics", next);
+  draft.dirty = true;
+  draft.copyFallback = false;
+  h.rerender();
+}
+
+function addMetricFromDom(draft: ProfileDraft, h: ProfileHandlers): void {
   const root = document.querySelector<HTMLElement>(".pf-screen");
   if (!root) return;
-  const all = <T extends Element>(sel: string) => Array.from(root.querySelectorAll<T>(sel));
+  const name = root.querySelector<HTMLInputElement>("[data-pf-metric-name]");
+  const scale = root.querySelector<HTMLSelectElement>("[data-pf-metric-scale]");
+  const label = name?.value.trim();
+  if (!label) return;
+  const cur = draft.profile.daily_log?.metrics ?? [];
+  if (cur.some((m) => m.key === label || m.label === label)) return;
+  if (cur.length >= PROFILE_BOUNDS.max_metrics) {
+    draft.errors["daily_log.metrics"] = tr(
+      `최대 ${PROFILE_BOUNDS.max_metrics}개까지 기록 항목을 추가할 수 있습니다.`,
+      `You can add up to ${PROFILE_BOUNDS.max_metrics} daily log items.`,
+    );
+    h.rerender();
+    return;
+  }
+  setMetrics(draft, [...cur, { key: label, label, scale: (scale?.value as MetricScale) ?? "1-5" }], h);
+}
 
-  all<HTMLInputElement>("[data-pf-num]").forEach((input) => {
-    input.addEventListener("input", () => {
-      const path = input.dataset.pfNum!;
-      draft.raw[path] = input.value;
-      const n = Number(input.value);
-      setPath(draft.profile, path, input.value.trim() !== "" && Number.isFinite(n) ? n : undefined);
-      clearError(draft, path);
-      markDirty(draft);
+/** Delegated input handler for `.pf-screen`; returns true when handled. */
+export function handleProfileInput(target: EventTarget | null, draft: ProfileDraft): boolean {
+  const el = target instanceof Element ? target : null;
+  if (!el || !el.closest(".pf-screen")) return false;
+
+  if (el instanceof HTMLInputElement && el.hasAttribute("data-pf-num")) {
+    const path = el.dataset.pfNum!;
+    draft.raw[path] = el.value;
+    const n = Number(el.value);
+    setPath(draft.profile, path, el.value.trim() !== "" && Number.isFinite(n) ? n : undefined);
+    clearError(draft, path);
+    markDirty(draft);
+    return true;
+  }
+  if (el instanceof HTMLInputElement && el.hasAttribute("data-pf-range")) {
+    const path = el.dataset.pfRange!;
+    draft.raw[`${path}#${el.dataset.idx}`] = el.value;
+    const pair = [0, 1].map((i) => {
+      const v = (draft.raw[`${path}#${i}`] ?? String((getPath(draft.profile, path) as number[] | undefined)?.[i] ?? "")).trim();
+      return v === "" ? NaN : Number(v);
     });
-  });
-
-  all<HTMLInputElement>("[data-pf-range]").forEach((input) => {
-    input.addEventListener("input", () => {
-      const path = input.dataset.pfRange!;
-      draft.raw[`${path}#${input.dataset.idx}`] = input.value;
-      const pair = [0, 1].map((i) => {
-        const v = (draft.raw[`${path}#${i}`] ?? String((getPath(draft.profile, path) as number[] | undefined)?.[i] ?? "")).trim();
-        return v === "" ? NaN : Number(v);
-      });
-      // Keep the raw text of the other half too, so validation sees both.
-      for (const i of [0, 1]) if (draft.raw[`${path}#${i}`] === undefined) draft.raw[`${path}#${i}`] = Number.isNaN(pair[i]) ? "" : String(pair[i]);
-      setPath(draft.profile, path, pair.every((n) => Number.isFinite(n)) && pair[0] <= pair[1] ? pair : undefined);
-      clearError(draft, path);
-      markDirty(draft);
-    });
-  });
-
-  all<HTMLInputElement>("[data-pf-text]").forEach((input) => {
-    input.addEventListener("input", () => {
-      setPath(draft.profile, input.dataset.pfText!, input.value.trim() || undefined);
-      markDirty(draft);
-    });
-  });
-
-  all<HTMLTextAreaElement>("[data-pf-memo]").forEach((ta) => {
-    ta.addEventListener("input", () => {
-      const key = ta.dataset.pfMemo as MemoKey | "extra";
-      if (ta.value.trim()) draft.memos[key] = ta.value;
-      else delete draft.memos[key];
-      markDirty(draft);
-    });
-  });
-
-  root.querySelector<HTMLTextAreaElement>("[data-pf-markdown]")?.addEventListener("input", (e) => {
-    draft.markdownText = (e.target as HTMLTextAreaElement).value;
+    for (const i of [0, 1]) {
+      if (draft.raw[`${path}#${i}`] === undefined) draft.raw[`${path}#${i}`] = Number.isNaN(pair[i]) ? "" : String(pair[i]);
+    }
+    setPath(draft.profile, path, pair.every((n) => Number.isFinite(n)) && pair[0] <= pair[1] ? pair : undefined);
+    clearError(draft, path);
+    markDirty(draft);
+    return true;
+  }
+  if (el instanceof HTMLInputElement && el.hasAttribute("data-pf-text")) {
+    setPath(draft.profile, el.dataset.pfText!, el.value.trim() || undefined);
+    clearError(draft, el.dataset.pfText!);
+    markDirty(draft);
+    return true;
+  }
+  if (el instanceof HTMLTextAreaElement && el.hasAttribute("data-pf-memo")) {
+    const key = el.dataset.pfMemo as MemoKey | "extra";
+    if (el.value.trim()) draft.memos[key] = el.value;
+    else delete draft.memos[key];
+    markDirty(draft);
+    return true;
+  }
+  if (el instanceof HTMLTextAreaElement && el.hasAttribute("data-pf-markdown")) {
+    draft.markdownText = el.value;
     delete draft.errors._general;
     markDirty(draft);
-  });
+    return true;
+  }
+  return false;
+}
 
-  all<HTMLButtonElement>("[data-pf-seg]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const path = btn.dataset.pfSeg!;
-      const raw = btn.dataset.value!;
-      const value = btn.hasAttribute("data-numeric") ? Number(raw) : raw;
-      // Clicking the active option clears it: every field is optional.
-      setPath(draft.profile, path, getPath(draft.profile, path) === value ? undefined : value);
-      draft.dirty = true;
-      h.rerender();
-    });
-  });
+/** Delegated change handler for `.pf-screen`; returns true when handled. */
+export function handleProfileChange(target: EventTarget | null, draft: ProfileDraft, h: ProfileHandlers): boolean {
+  if (!(target instanceof HTMLInputElement) || !target.hasAttribute("data-pf-metric") || !target.closest(".pf-screen")) {
+    return false;
+  }
+  const key = target.dataset.pfMetric!;
+  const cur = draft.profile.daily_log?.metrics ?? [];
+  const preset = presetMetrics(draft.profile).find((m) => m.key === key)!;
+  setMetrics(draft, target.checked ? [...cur.filter((m) => m.key !== key), preset] : cur.filter((m) => m.key !== key), h);
+  return true;
+}
 
-  all<HTMLButtonElement>("[data-pf-chip]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const path = btn.dataset.pfChip!;
-      const v = btn.dataset.value!;
-      const cur = (getPath(draft.profile, path) as string[] | undefined) ?? [];
-      setPath(draft.profile, path, cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v]);
-      draft.dirty = true;
-      h.rerender();
-    });
-  });
+/** Delegated keydown handler for `.pf-screen`; returns true when handled. */
+export function handleProfileKeydown(e: KeyboardEvent, draft: ProfileDraft, h: ProfileHandlers): boolean {
+  const target = e.target;
+  if (!(target instanceof HTMLInputElement) || !target.closest(".pf-screen")) return false;
+  if (e.key !== "Enter" || e.isComposing) return false;
 
-  all<HTMLButtonElement>("[data-pf-chip-remove]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const path = btn.dataset.pfChipRemove!;
-      const cur = (getPath(draft.profile, path) as string[] | undefined) ?? [];
-      setPath(draft.profile, path, cur.filter((x) => x !== btn.dataset.value));
-      draft.dirty = true;
-      h.rerender();
-    });
-  });
-
-  all<HTMLInputElement>("[data-pf-chip-add]").forEach((input) => {
-    input.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" || e.isComposing) return;
-      e.preventDefault();
-      const v = input.value.trim();
-      if (!v) return;
-      const path = input.dataset.pfChipAdd!;
-      const cur = (getPath(draft.profile, path) as string[] | undefined) ?? [];
-      if (!cur.includes(v)) setPath(draft.profile, path, [...cur, v]);
-      draft.dirty = true;
-      h.rerender();
-    });
-  });
-
-  const setMetrics = (next: Metric[]) => {
-    setPath(draft.profile, "daily_log.metrics", next);
+  if (target.hasAttribute("data-pf-chip-add")) {
+    e.preventDefault();
+    const v = target.value.trim();
+    if (!v) return true;
+    const path = target.dataset.pfChipAdd!;
+    const cur = (getPath(draft.profile, path) as string[] | undefined) ?? [];
+    if (!cur.includes(v)) setPath(draft.profile, path, [...cur, v]);
     draft.dirty = true;
-    draft.copyFallback = false;
     h.rerender();
-  };
-  all<HTMLInputElement>("[data-pf-metric]").forEach((cb) => {
-    cb.addEventListener("change", () => {
-      const key = cb.dataset.pfMetric!;
-      const cur = draft.profile.daily_log?.metrics ?? [];
-      const preset = presetMetrics(draft.profile).find((m) => m.key === key)!;
-      setMetrics(cb.checked ? [...cur.filter((m) => m.key !== key), preset] : cur.filter((m) => m.key !== key));
-    });
-  });
-  all<HTMLButtonElement>("[data-pf-metric-remove]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      setMetrics((draft.profile.daily_log?.metrics ?? []).filter((m) => m.key !== btn.dataset.pfMetricRemove));
-    });
-  });
-  const addMetric = () => {
-    const name = root.querySelector<HTMLInputElement>("[data-pf-metric-name]");
-    const scale = root.querySelector<HTMLSelectElement>("[data-pf-metric-scale]");
-    const label = name?.value.trim();
-    if (!label) return;
-    const cur = draft.profile.daily_log?.metrics ?? [];
-    if (cur.some((m) => m.key === label || m.label === label)) return;
-    setMetrics([...cur, { key: label, label, scale: (scale?.value as MetricScale) ?? "1-5" }]);
-  };
-  root.querySelector("[data-pf-metric-add]")?.addEventListener("click", addMetric);
-  root.querySelector<HTMLInputElement>("[data-pf-metric-name]")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.isComposing) {
-      e.preventDefault();
-      addMetric();
-    }
-  });
+    return true;
+  }
+  if (target.hasAttribute("data-pf-metric-name")) {
+    e.preventDefault();
+    addMetricFromDom(draft, h);
+    return true;
+  }
+  return false;
+}
 
-  root.querySelector("[data-pf-copy]")?.addEventListener("click", async () => {
-    const preview = root.querySelector<HTMLInputElement>("[data-pf-preview]");
-    if (!preview) return;
-    try {
-      await navigator.clipboard.writeText(preview.value);
-      const btn = root.querySelector<HTMLButtonElement>("[data-pf-copy] span");
-      if (btn) btn.textContent = tr("복사됨", "Copied");
-    } catch {
-      // Clipboard access is often blocked inside a sandboxed iframe: select the text instead.
-      draft.copyFallback = true;
-      h.rerender();
-      const again = document.querySelector<HTMLInputElement>("[data-pf-preview]");
-      again?.focus();
-      again?.select();
-    }
-  });
+/** Delegated click handler for `.pf-screen`; returns true when handled. */
+export function handleProfileClick(target: EventTarget | null, draft: ProfileDraft, h: ProfileHandlers, event?: Event): boolean {
+  const el = target instanceof Element ? target : null;
+  if (!el || !el.closest(".pf-screen")) return false;
 
-  all<HTMLButtonElement>("[data-pf-toggle]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.dataset.pfToggle as SectionId;
-      if (draft.openSections.has(id)) draft.openSections.delete(id);
-      else draft.openSections.add(id);
-      h.rerender();
-    });
-  });
+  const seg = el.closest<HTMLButtonElement>("[data-pf-seg]");
+  if (seg) {
+    const path = seg.dataset.pfSeg!;
+    const raw = seg.dataset.value!;
+    const value = seg.hasAttribute("data-numeric") ? Number(raw) : raw;
+    setPath(draft.profile, path, getPath(draft.profile, path) === value ? undefined : value);
+    draft.dirty = true;
+    h.rerender();
+    return true;
+  }
 
-  all<HTMLAnchorElement>("[data-pf-jump]").forEach((a) => {
-    a.addEventListener("click", (e) => {
-      e.preventDefault();
-      const id = a.dataset.pfJump as SectionId;
-      draft.openSections.add(id);
-      h.rerender();
-      const sec = document.getElementById(`pf-sec-${id}`);
-      sec?.scrollIntoView({ block: "start" });
-      sec?.querySelector<HTMLElement>("input, button.sub-seg-btn, textarea")?.focus({ preventScroll: true });
-    });
-  });
+  const chip = el.closest<HTMLButtonElement>("[data-pf-chip]");
+  if (chip) {
+    const path = chip.dataset.pfChip!;
+    const v = chip.dataset.value!;
+    const cur = (getPath(draft.profile, path) as string[] | undefined) ?? [];
+    setPath(draft.profile, path, cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v]);
+    draft.dirty = true;
+    h.rerender();
+    return true;
+  }
 
-  root.querySelector("[data-pf-import]")?.addEventListener("click", () => {
+  const chipRemove = el.closest<HTMLButtonElement>("[data-pf-chip-remove]");
+  if (chipRemove) {
+    const path = chipRemove.dataset.pfChipRemove!;
+    const cur = (getPath(draft.profile, path) as string[] | undefined) ?? [];
+    setPath(draft.profile, path, cur.filter((x) => x !== chipRemove.dataset.value));
+    draft.dirty = true;
+    h.rerender();
+    return true;
+  }
+
+  const metricRemove = el.closest<HTMLButtonElement>("[data-pf-metric-remove]");
+  if (metricRemove) {
+    setMetrics(draft, (draft.profile.daily_log?.metrics ?? []).filter((m) => m.key !== metricRemove.dataset.pfMetricRemove), h);
+    return true;
+  }
+
+  if (el.closest("[data-pf-metric-add]")) {
+    addMetricFromDom(draft, h);
+    return true;
+  }
+
+  if (el.closest("[data-pf-copy]")) {
+    const preview = document.querySelector<HTMLInputElement>(".pf-screen [data-pf-preview]");
+    if (!preview) return true;
+    void (async () => {
+      try {
+        await navigator.clipboard.writeText(preview.value);
+        const btn = document.querySelector<HTMLButtonElement>(".pf-screen [data-pf-copy] span");
+        if (btn) btn.textContent = tr("복사됨", "Copied");
+      } catch {
+        draft.copyFallback = true;
+        h.rerender();
+        const again = document.querySelector<HTMLInputElement>("[data-pf-preview]");
+        again?.focus();
+        again?.select();
+      }
+    })();
+    return true;
+  }
+
+  const toggle = el.closest<HTMLButtonElement>("[data-pf-toggle]");
+  if (toggle) {
+    const id = toggle.dataset.pfToggle as SectionId;
+    if (draft.openSections.has(id)) draft.openSections.delete(id);
+    else draft.openSections.add(id);
+    h.rerender();
+    return true;
+  }
+
+  const jump = el.closest<HTMLAnchorElement>("[data-pf-jump]");
+  if (jump) {
+    event?.preventDefault();
+    const id = jump.dataset.pfJump as SectionId;
+    draft.openSections.add(id);
+    h.rerender();
+    const sec = document.getElementById(`pf-sec-${id}`);
+    sec?.scrollIntoView({ block: "start" });
+    sec?.querySelector<HTMLElement>("input, button.sub-seg-btn, textarea")?.focus({ preventScroll: true });
+    return true;
+  }
+
+  if (el.closest("[data-pf-import]")) {
     draft.imported = importFromMemos(draft);
     for (const s of sectionDefs()) if (sectionFilled(draft.profile, s.id)) draft.openSections.add(s.id);
     h.rerender();
-    // The button is gone after re-render: move focus to the result so it is read out.
     document.querySelector<HTMLElement>("[data-pf-import-result]")?.focus();
-  });
+    return true;
+  }
 
-  root.querySelector("[data-pf-save]")?.addEventListener("click", () => h.save());
-  all<HTMLButtonElement>("[data-pf-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const mode = btn.dataset.pfMode as "form" | "markdown";
-      if (mode !== draft.mode) h.switchMode(mode);
-    });
-  });
-  all<HTMLButtonElement>("[data-pf-guard]").forEach((btn) => {
-    btn.addEventListener("click", () => h.guard(btn.dataset.pfGuard as "save" | "discard" | "stay"));
-  });
-  root.querySelector("[data-pf-reload]")?.addEventListener("click", () => h.reload());
+  if (el.closest("[data-pf-save]")) {
+    h.save();
+    return true;
+  }
+
+  const modeBtn = el.closest<HTMLButtonElement>("[data-pf-mode]");
+  if (modeBtn) {
+    const mode = modeBtn.dataset.pfMode as "form" | "markdown";
+    if (mode !== draft.mode) h.switchMode(mode);
+    return true;
+  }
+
+  const guardBtn = el.closest<HTMLButtonElement>("[data-pf-guard]");
+  if (guardBtn) {
+    h.guard(guardBtn.dataset.pfGuard as "save" | "discard" | "stay");
+    return true;
+  }
+
+  if (el.closest("[data-pf-reload]")) {
+    h.reload();
+    return true;
+  }
+
+  return false;
 }
 
 /** The first field with an error, for focusing after a failed save. */

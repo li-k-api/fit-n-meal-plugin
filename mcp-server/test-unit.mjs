@@ -23,7 +23,11 @@ export { renderNutrientHeatmap } from ${abs("mcp-app/src/charts/nutrientHeatmap.
 export { fmtInt } from ${abs("mcp-app/src/charts/shared.ts")};
 export { buildDietStory } from ${abs("mcp-app/src/insightsEngine.ts")};
 export { fmtValue } from ${abs("mcp-app/src/monthlyReview.ts")};
-export { createDraft, importFromMemos } from ${abs("mcp-app/src/profileForm.ts")};
+export { createDraft, importFromMemos, validateDraft } from ${abs("mcp-app/src/profileForm.ts")};
+export { goalPrompt } from ${abs("mcp-app/src/profileGoals.ts")};
+export { esc, periodRange, nextMonth, TRIGGER_LABELS } from ${abs("mcp-app/src/utils.ts")};
+export { validateProfileStrict } from ${abs("mcp-server/src/profile.ts")};
+export { PROFILE_BOUNDS } from ${abs("shared/profileSchema.ts")};
 export { renderMarkdown } from ${abs("mcp-app/src/markdown.ts")};
 export { compactAnalysisForUi } from ${abs("mcp-server/src/compact.ts")};
 `;
@@ -35,6 +39,9 @@ try {
     bundle: true,
     platform: "node",
     format: "esm",
+    banner: {
+      js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
+    },
     outfile: outPath,
     logLevel: "silent",
   });
@@ -247,6 +254,41 @@ try {
   assert.equal(large.sleep.series.length, 60);
   assert.ok("all_exercises" in large.workout);
   assert.ok("steps" in large);
+
+  // 7. Shared utils (esc incl. single quote via profileGoals, periodRange, nextMonth, TRIGGER_LABELS)
+  m.setLocale("ko");
+  assert.equal(m.esc(`<a href="x" onclick='y'>&</a>`), "&lt;a href=&quot;x&quot; onclick=&#39;y&#39;&gt;&amp;&lt;/a&gt;");
+  assert.ok(m.goalPrompt("body", "k's goal").includes("k&#39;s goal"), "profileGoals escapes single quotes");
+  const range = m.periodRange("2026-11-01 ~ 2026-11-30", []);
+  assert.equal(range.days, 30);
+  assert.equal(range.start.toISOString().slice(0, 10), "2026-11-01");
+  assert.equal(m.periodRange(undefined, [{ date: "2026-11-02" }, { date: "2026-11-05" }]).days, 4);
+  assert.equal(m.periodRange(undefined, []), null);
+  assert.equal(m.nextMonth("2026-11"), "2026-12");
+  assert.equal(m.nextMonth("2026-12"), "2027-01");
+  assert.equal(m.TRIGGER_LABELS.late_night, "야식(21시 이후)");
+  m.setLocale("en");
+  assert.equal(m.TRIGGER_LABELS.late_night, "Late-night (after 9 pm)");
+
+  // 8. Shared profile schema parity: client validateDraft() and server validateProfileStrict() agree
+  const checkParity = (raw, profileObj, fieldPath, shouldPass) => {
+    const draft = m.createDraft({ profile: {}, profileMemos: {}, profileHasFrontmatter: true });
+    draft.raw = raw;
+    const clientErr = Boolean(m.validateDraft(draft)[fieldPath]);
+    const serverErr = m.validateProfileStrict(profileObj).issues.some((s) => s.startsWith(`${fieldPath}:`));
+    assert.equal(clientErr, !shouldPass, `client ${fieldPath} expected pass=${shouldPass} for ${JSON.stringify(raw)}`);
+    assert.equal(serverErr, !shouldPass, `server ${fieldPath} expected pass=${shouldPass} for ${JSON.stringify(profileObj)}`);
+  };
+  checkParity({ "body.height_cm": String(m.PROFILE_BOUNDS.height_cm.min) }, { body: { height_cm: m.PROFILE_BOUNDS.height_cm.min } }, "body.height_cm", true);
+  checkParity({ "body.height_cm": String(m.PROFILE_BOUNDS.height_cm.max) }, { body: { height_cm: m.PROFILE_BOUNDS.height_cm.max } }, "body.height_cm", true);
+  checkParity({ "body.height_cm": String(m.PROFILE_BOUNDS.height_cm.min - 1) }, { body: { height_cm: m.PROFILE_BOUNDS.height_cm.min - 1 } }, "body.height_cm", false);
+  checkParity({ "body.height_cm": String(m.PROFILE_BOUNDS.height_cm.max + 1) }, { body: { height_cm: m.PROFILE_BOUNDS.height_cm.max + 1 } }, "body.height_cm", false);
+  checkParity({ "body.target_weight_kg#0": "68", "body.target_weight_kg#1": "71" }, { body: { target_weight_kg: [68, 71] } }, "body.target_weight_kg", true);
+  checkParity({ "body.target_weight_kg#0": "72", "body.target_weight_kg#1": "68" }, { body: { target_weight_kg: [72, 68] } }, "body.target_weight_kg", false);
+  checkParity({ "body.target_weight_kg#0": "29", "body.target_weight_kg#1": "68" }, { body: { target_weight_kg: [29, 68] } }, "body.target_weight_kg", false);
+  checkParity({ "training.session_min#0": "5", "training.session_min#1": "300" }, { training: { session_min: [5, 300] } }, "training.session_min", true);
+  checkParity({ "training.session_min#0": "4", "training.session_min#1": "60" }, { training: { session_min: [4, 60] } }, "training.session_min", false);
+  checkParity({ "training.session_min#0": "90", "training.session_min#1": "60" }, { training: { session_min: [90, 60] } }, "training.session_min", false);
 
   console.log("MCP unit test PASSED (all assertions green)");
 } finally {

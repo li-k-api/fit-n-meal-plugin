@@ -1,0 +1,146 @@
+:root {
+  color-scheme: light dark;
+  accent-color: var(--accent-fill);
+  scrollbar-color: var(--rule-strong) transparent;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  --bg-paper: light-dark(#f8fafd, #0b0e17);
+  --bg-surface: light-dark(#ffffff, #131724);
+  --bg-subtle: light-dark(#f1f5f9, #181e2e);
+  --bg-track: light-dark(#e2e8f0, #1c2336);
+  --bg-hover: light-dark(#e8eef6, #20273b);
+
+  --ink-primary: light-dark(#0f172a, #f8fafc);
+  --ink-secondary: light-dark(#475569, #94a3b8);
+  --ink-muted: light-dark(#64748b, #7c8ba1);
+
+  --rule-hairline: light-dark(#e6ecf2, #232938);
+  --rule-strong: light-dark(#94a3b8, #64748b);
+
+  --accent-fill: #0361ff;
+  --accent-pressed: #0050de;
+  --accent-text: light-dark(#0050de, #38bdf8);
+  --accent-ink: #ffffff;
+  --accent-subtle: light-dark(#eef4ff, #11203e);
+  --accent-border: light-dark(#c7dcff, #1a3568);
+
+  --brand-cyan: light-dark(#38bdf8, #38bdf8);
+  --brand-grad: linear-gradient(90deg, #0361ff 0%, #38bdf8 100%);
+  --brand-btn-grad: #0361ff;
+  --brand-btn-grad-hover: #0050de;
+
+  --domain-diet: light-dark(#0361ff, #38bdf8);
+  --domain-workout: light-dark(#2563eb, #60a5fa);
+  --domain-weight: light-dark(#0f172a, #e2e8f0);
+  /* Body-weight lines and dots: Fit&Meal app v3 domain.weight (indigo since 2026-10-24). */
+  --domain-weight-mark: light-dark(#4f46e5, #6366f1);
+
+  /* Fit&Meal app v3 state.attention: text (4.5:1) and fill for bars and shapes (3:1) are separate. */
+  --state-attention: light-dark(#c2410c, #f59e0b);
+  --state-attention-fill: light-dark(#ea580c, #f59e0b);
+  --state-attention-tint: light-dark(#fff1e6, #352b20);
+  --state-attention-border: light-dark(#f8d5c2, #574020);
+
+  --state-positive: light-dark(#15803d, #4ade80);
+  --state-positive-tint: light-dark(#f8fafd, #151c2a);
+  --state-positive-border: light-dark(#d5e0ec, #283347);
+
+  --state-critical: light-dark(#c62b2b, #ff6b66);
+  --state-critical-tint: light-dark(#fdf7f7, #251719);
+  --state-critical-border: light-dark(#edd2d2, #52292d);
+
+  --shadow-card: light-dark(0 1px 3px rgba(15, 23, 42, 0.03), none);
+  --shadow-active: light-dark(0 1px 2px rgba(15, 23, 42, 0.06), none);
+
+  --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+::selection {
+  background: var(--accent-subtle);
+  color: var(--ink-primary);
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-paper);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.55;
+  caret-color: var(--accent-text);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom scrollbars (auto width preserved for accessibility) */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--rule-strong);
+  border-radius: 999px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: 2px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.workbench {
+  container-type: inline-size;
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 14px 18px 40px;
+}
+
+@media (max-width: 460px) {
+  .workbench {
+    padding: 12px 12px 28px;
+  }
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}

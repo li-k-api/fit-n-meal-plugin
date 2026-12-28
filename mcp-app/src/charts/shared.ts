@@ -1,13 +1,7 @@
 import { intlLocale, localizedTable } from "../i18n";
+import { addDaysIso, esc, TRIGGER_LABELS } from "../utils";
 
-export function esc(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+export { addDaysIso, esc, TRIGGER_LABELS };
 
 export function fmtNum(val: number | null | undefined, digits = 1): string {
   if (val == null || Number.isNaN(Number(val))) return "-";
@@ -36,16 +30,6 @@ export function fmtHour(hourFloat: number | null | undefined): string {
 
 export { BODY_PART_ORDER } from "../i18n";
 
-export const TRIGGER_LABELS = localizedTable({
-  late_night: ["야식(21시 이후)", "Late-night (after 9 pm)"],
-  refined_carb_flour: ["정제탄수·밀가루", "Refined carbs & flour"],
-  dairy: ["유제품", "Dairy"],
-  fried_processed: ["튀김·가공식", "Fried & processed"],
-  spicy_high_sodium: ["매운·고나트륨", "Spicy & salty"],
-  caffeine: ["카페인", "Caffeine"],
-  alcohol: ["알코올", "Alcohol"],
-});
-
 export const FLAG_LABELS = localizedTable({
   sleep_fatigue: ["피로·수면", "Fatigue & sleep"],
   stress: ["스트레스", "Stress"],
@@ -56,11 +40,4 @@ export const FLAG_LABELS = localizedTable({
 export function tooltipAttr(title: string, lines: string[]): string {
   const cleanLines = lines.filter((l) => l.trim().length > 0);
   return `data-tip-title="${esc(title)}" data-tip-body="${esc(cleanLines.join("\n"))}"`;
-}
-
-export function addDaysIso(isoDate: string, deltaDays: number): string {
-  const [y, m, d] = isoDate.split("-").map(Number);
-  if (!y || !m || !d) return isoDate;
-  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
-  return dt.toISOString().slice(0, 10);
 }

@@ -8,6 +8,7 @@ import { codeLabel, josa, tr, unitText } from "./i18n";
 import { evaluateAllNutrients, rankNutrientBottlenecks, type NutrientEvaluation } from "./nutrients";
 import { goalPrompt } from "./profileGoals";
 import { monthLabel, type MonthlyReview } from "./monthlyReview";
+import { esc, nextMonth, periodRange } from "./utils";
 
 type Json = Record<string, any>;
 
@@ -62,15 +63,6 @@ const IMPACT_MIN_GAP_KG = 0.1;
 
 const MAX_ACTIVE_PER_MONTH = 3;
 
-function esc(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 function n(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
@@ -82,24 +74,6 @@ function fmt(v: number | null, digits = 1): string {
 function signed(v: number, digits = 1, unit = ""): string {
   const s = fmt(v, digits);
   return `${v > 0 ? "+" : v < 0 ? "−" : ""}${s.replace("-", "")}${unit}`;
-}
-
-function periodRange(period: string | undefined, timeline: Json[]): { start: Date; days: number } | null {
-  const m = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/.exec(period ?? "");
-  let start: Date | null = null;
-  let end: Date | null = null;
-  if (m) {
-    start = new Date(`${m[1]}T00:00:00Z`);
-    end = new Date(`${m[2]}T00:00:00Z`);
-  } else {
-    const dates = timeline.map((t) => String(t.date ?? "")).filter(Boolean).sort();
-    if (dates.length) {
-      start = new Date(`${dates[0]}T00:00:00Z`);
-      end = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
-    }
-  }
-  if (!start || !end || Number.isNaN(start.getTime()) || end < start) return null;
-  return { start, days: Math.round((end.getTime() - start.getTime()) / 86400000) + 1 };
 }
 
 function more(target: string, label = tr("자세히", "Details")): string {
@@ -440,12 +414,6 @@ function picksCard(review: MonthlyReview | null | undefined, adoptBusy: string |
       }
       <button type="button" class="link-btn gl-more" data-nav="review">${tr("목표 숫자 바꾸기 · 이달의 약속", "Change targets · monthly commitments")} →</button>
     </section>`;
-}
-
-function nextMonth(month: string): string {
-  const [y, m] = month.split("-").map(Number);
-  const idx = y * 12 + m;
-  return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, "0")}`;
 }
 
 export function renderGlanceView(input: GlanceInput): string {

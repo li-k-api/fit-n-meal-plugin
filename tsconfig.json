@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["mcp-server/src/**/*.ts", "mcp-app/src/**/*.ts"]
+  "include": ["shared/**/*.ts", "mcp-server/src/**/*.ts", "mcp-app/src/**/*.ts"]
 }

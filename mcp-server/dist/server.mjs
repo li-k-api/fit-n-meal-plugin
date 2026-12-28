@@ -1,20 +1,18 @@
 // mcp-server/src/server.ts
+import { existsSync as existsSync2, realpathSync } from "node:fs";
+import path3 from "node:path";
+import { fileURLToPath } from "node:url";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+
+// mcp-server/src/store.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
-import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-  RESOURCE_MIME_TYPE,
-  registerAppResource,
-  registerAppTool
-} from "@modelcontextprotocol/ext-apps/server";
-import { z as z2 } from "zod";
 
 // mcp-server/src/compact.ts
 var DEFAULT_MAX_BYTES = 65e4;
@@ -97,33 +95,55 @@ function compactAnalysisForUi(analysis, maxBytes = DEFAULT_MAX_BYTES) {
 // mcp-server/src/profile.ts
 import { isScalar, parseDocument, stringify, visit, YAMLParseError } from "yaml";
 import { z } from "zod";
+
+// shared/profileSchema.ts
 var PROFILE_SCHEMA_VERSION = 1;
+var PROFILE_GOALS = ["cut", "maintain", "lean_gain", "bulk"];
+var PROFILE_SKIN_STATUSES = ["stable", "watch", "flare"];
+var PROFILE_METRIC_SCALES = ["1-5", "h", "yn"];
+var PROFILE_SECTION_KEYS = ["body", "training", "skin", "condition", "diet", "daily_log"];
+var PROFILE_BOUNDS = {
+  height_cm: { min: 100, max: 250 },
+  target_weight_kg: { min: 30, max: 250 },
+  days_per_week: { min: 1, max: 7, integer: true },
+  session_min: { min: 5, max: 300 },
+  split: { min: 1, max: 7, integer: true },
+  skin_type_max_len: 40,
+  metric_key_max_len: 30,
+  metric_label_max_len: 30,
+  max_list_items: 30,
+  max_metrics: 12,
+  pace_pct_per_week: { min: -3, max: 3 }
+};
+
+// mcp-server/src/profile.ts
 var lang = "ko";
 function setProfileLanguage(next) {
   lang = next;
 }
 var t = (ko, en) => lang === "ko" ? ko : en;
 var RANGE_ORDER = "range_order";
-var nonEmptyStrings = z.array(z.string().trim().min(1)).max(30);
-var range = (min, max) => z.tuple([z.number().min(min).max(max), z.number().min(min).max(max)]).refine(([a, b]) => a <= b, { message: RANGE_ORDER });
+var nonEmptyStrings = z.array(z.string().trim().min(1)).max(PROFILE_BOUNDS.max_list_items);
+var intInBounds = (b) => z.number().int().min(b.min).max(b.max);
+var range = (b) => z.tuple([z.number().min(b.min).max(b.max), z.number().min(b.min).max(b.max)]).refine(([a, c]) => a <= c, { message: RANGE_ORDER });
 var SECTION_FIELDS = {
   body: {
-    height_cm: z.number().min(100).max(250),
-    goal: z.enum(["cut", "maintain", "lean_gain", "bulk"]),
-    target_weight_kg: range(30, 250),
+    height_cm: z.number().min(PROFILE_BOUNDS.height_cm.min).max(PROFILE_BOUNDS.height_cm.max),
+    goal: z.enum(PROFILE_GOALS),
+    target_weight_kg: range(PROFILE_BOUNDS.target_weight_kg),
     focus: nonEmptyStrings
   },
   training: {
-    days_per_week: z.number().int().min(1).max(7),
-    session_min: range(5, 300),
+    days_per_week: intInBounds(PROFILE_BOUNDS.days_per_week),
+    session_min: range(PROFILE_BOUNDS.session_min),
     equipment: nonEmptyStrings,
-    split: z.number().int().min(1).max(7),
+    split: intInBounds(PROFILE_BOUNDS.split),
     limits: nonEmptyStrings
   },
   skin: {
     areas: nonEmptyStrings,
-    type: z.string().trim().min(1).max(40),
-    status: z.enum(["stable", "watch", "flare"])
+    type: z.string().trim().min(1).max(PROFILE_BOUNDS.skin_type_max_len),
+    status: z.enum(PROFILE_SKIN_STATUSES)
   },
   condition: {
     triggers: nonEmptyStrings
@@ -136,14 +156,13 @@ var SECTION_FIELDS = {
   daily_log: {
     metrics: z.array(
       z.object({
-        key: z.string().trim().min(1).max(30),
-        label: z.string().trim().min(1).max(30).optional(),
-        scale: z.enum(["1-5", "h", "yn"])
+        key: z.string().trim().min(1).max(PROFILE_BOUNDS.metric_key_max_len),
+        label: z.string().trim().min(1).max(PROFILE_BOUNDS.metric_label_max_len).optional(),
+        scale: z.enum(PROFILE_METRIC_SCALES)
       })
-    ).max(12)
+    ).max(PROFILE_BOUNDS.max_metrics)
   }
 };
-var PROFILE_SECTION_KEYS = Object.keys(SECTION_FIELDS);
 var MEMO_SECTIONS = [
   { key: "body", heading: ["1. \uC2E0\uCCB4 \xB7 \uBAA9\uD45C", "1. Body \xB7 goal"] },
   { key: "training", heading: ["2. \uC6B4\uB3D9 \uD658\uACBD", "2. Training"] },
@@ -277,7 +296,7 @@ function readPaceOverride(markdown) {
     const { yamlText, yamlStartLine } = splitFrontmatter(markdown);
     if (yamlText === null) return null;
     const js = parseYamlDoc(yamlText, yamlStartLine).toJS();
-    const res = range(-3, 3).safeParse(js?.body?.pace_pct_per_week);
+    const res = range(PROFILE_BOUNDS.pace_pct_per_week).safeParse(js?.body?.pace_pct_per_week);
     return res.success ? res.data : null;
   } catch {
     return null;
@@ -343,37 +362,12 @@ ${bodyParts.join("\n\n")}
 `;
 }
 
-// mcp-server/src/server.ts
-var execFileAsync = promisify(execFile);
-var pythonCommand = null;
-function resolvePython() {
-  pythonCommand ??= (async () => {
-    const override = process.env.FITNMEAL_PYTHON?.trim();
-    const candidates = override ? [{ cmd: override, prefix: [] }] : process.platform === "win32" ? [{ cmd: "py", prefix: ["-3"] }, { cmd: "python", prefix: [] }, { cmd: "python3", prefix: [] }] : [{ cmd: "python3", prefix: [] }, { cmd: "python", prefix: [] }];
-    for (const c of candidates) {
-      try {
-        await execFileAsync(c.cmd, [...c.prefix, "-c", "import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)"], {
-          timeout: 1e4,
-          windowsHide: true
-        });
-        return c;
-      } catch {
-      }
-    }
-    pythonCommand = null;
-    const tried = candidates.map((c) => [c.cmd, ...c.prefix].join(" ")).join(", ");
-    throw new Error(
-      t2(
-        `Python 3\uB97C \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4 (\uC2DC\uB3C4\uD55C \uBA85\uB839: ${tried}). Python 3\uB97C \uC124\uCE58\uD558\uAC70\uB098 FITNMEAL_PYTHON\uC5D0 \uACBD\uB85C\uB97C \uC9C0\uC815\uD574 \uC8FC\uC138\uC694.`,
-        `Couldn't find Python 3 (tried: ${tried}). Install Python 3 or set FITNMEAL_PYTHON to its path.`
-      )
-    );
-  })();
-  return pythonCommand;
-}
-var APP_URI = "ui://fitnmeal/workbench.html";
-var SECTION_MARKER_RE = /^\[(운동|식단|체중|일일피드백|일일활동|걸음수|수면|활동)\]\s*$/m;
+// mcp-server/src/locale.ts
 var serverLang = "ko";
+function setServerLang(lang2) {
+  serverLang = lang2;
+  setProfileLanguage(lang2);
+}
 var t2 = (ko, en) => serverLang === "ko" ? ko : en;
 function langOf(locale) {
   return (locale ?? "").toLowerCase().startsWith("ko") ? "ko" : "en";
@@ -384,6 +378,22 @@ function envLocale() {
   }
   return Intl.DateTimeFormat().resolvedOptions().locale;
 }
+function effectiveLang(state) {
+  if (state.language !== "auto") return state.language;
+  return langOf(state.uiLocale ?? envLocale());
+}
+var MONTH_LABEL_RE = /^(\d{4})-(\d{2})$/;
+function monthLabel(month) {
+  const m = typeof month === "string" ? MONTH_LABEL_RE.exec(month) : null;
+  if (!m) return String(month ?? "");
+  const en = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m[2]) - 1];
+  return t2(`${Number(m[2])}\uC6D4`, en);
+}
+
+// mcp-server/src/schemas.ts
+import { z as z2 } from "zod";
+var APP_URI = "ui://fitnmeal/workbench.html";
+var SECTION_MARKER_RE = /^\[(운동|식단|체중|일일피드백|일일활동|걸음수|수면|활동)\]\s*$/m;
 var StoryTakeawaySchema = z2.object({
   tone: z2.enum(["positive", "attention", "neutral"]),
   badge: z2.string(),
@@ -437,41 +447,37 @@ var GlanceSchema = z2.object({
 });
 var MAX_DATASETS = 15;
 var DATASET_FILE_RE = /^([0-9a-z]+-[0-9a-f]{6})\.(csv|summary\.json|briefing\.json)$/;
-function effectiveLang(state) {
-  if (state.language !== "auto") return state.language;
-  return langOf(state.uiLocale ?? envLocale());
-}
-function parseCliArgs(argv) {
-  const selfDir = path.dirname(fileURLToPath(import.meta.url));
-  const inferredRoot = path.resolve(selfDir, "../..");
-  let pluginRoot = process.env.PLUGIN_ROOT || inferredRoot;
-  let dataDir = process.env.PLUGIN_DATA || path.join(pluginRoot, ".fitnmeal-data");
-  let profilePath = process.env.FITNMEAL_PROFILE_PATH || null;
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === "--plugin-root" && argv[i + 1]) {
-      pluginRoot = argv[i + 1];
-      i += 1;
-    } else if (arg.startsWith("--plugin-root=")) {
-      pluginRoot = arg.slice("--plugin-root=".length);
-    } else if (arg === "--data-dir" && argv[i + 1]) {
-      dataDir = argv[i + 1];
-      i += 1;
-    } else if (arg.startsWith("--data-dir=")) {
-      dataDir = arg.slice("--data-dir=".length);
-    } else if (arg === "--profile-path" && argv[i + 1]) {
-      profilePath = argv[i + 1];
-      i += 1;
-    } else if (arg.startsWith("--profile-path=")) {
-      profilePath = arg.slice("--profile-path=".length);
+var ANALYSIS_SCHEMA = 5;
+var INLINE_JSON_ARG_MAX_BYTES = 4096;
+var MAX_REVIEW_CACHE = 24;
+
+// mcp-server/src/store.ts
+var execFileAsync = promisify(execFile);
+var pythonCommand = null;
+function resolvePython() {
+  pythonCommand ??= (async () => {
+    const override = process.env.FITNMEAL_PYTHON?.trim();
+    const candidates = override ? [{ cmd: override, prefix: [] }] : process.platform === "win32" ? [{ cmd: "py", prefix: ["-3"] }, { cmd: "python", prefix: [] }, { cmd: "python3", prefix: [] }] : [{ cmd: "python3", prefix: [] }, { cmd: "python", prefix: [] }];
+    for (const c of candidates) {
+      try {
+        await execFileAsync(c.cmd, [...c.prefix, "-c", "import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)"], {
+          timeout: 1e4,
+          windowsHide: true
+        });
+        return c;
+      } catch {
+      }
     }
-  }
-  const resolvedRoot = existsSync(pluginRoot) ? realpathSync(pluginRoot) : path.resolve(pluginRoot);
-  return {
-    pluginRoot: resolvedRoot,
-    dataDir: path.resolve(dataDir),
-    profilePath: profilePath ? path.resolve(profilePath) : null
-  };
+    pythonCommand = null;
+    const tried = candidates.map((c) => [c.cmd, ...c.prefix].join(" ")).join(", ");
+    throw new Error(
+      t2(
+        `Python 3\uB97C \uCC3E\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4 (\uC2DC\uB3C4\uD55C \uBA85\uB839: ${tried}). Python 3\uB97C \uC124\uCE58\uD558\uAC70\uB098 FITNMEAL_PYTHON\uC5D0 \uACBD\uB85C\uB97C \uC9C0\uC815\uD574 \uC8FC\uC138\uC694.`,
+        `Couldn't find Python 3 (tried: ${tried}). Install Python 3 or set FITNMEAL_PYTHON to its path.`
+      )
+    );
+  })();
+  return pythonCommand;
 }
 var ProfileValidationError = class extends Error {
   constructor(issues) {
@@ -481,9 +487,6 @@ var ProfileValidationError = class extends Error {
   }
   issues;
 };
-var ANALYSIS_SCHEMA = 5;
-var INLINE_JSON_ARG_MAX_BYTES = 4096;
-var MAX_REVIEW_CACHE = 24;
 function setBoundedCache(map, key, value, limit) {
   if (map.has(key)) map.delete(key);
   map.set(key, value);
@@ -492,6 +495,74 @@ function setBoundedCache(map, key, value, limit) {
     if (oldest === void 0) break;
     map.delete(oldest);
   }
+}
+function stableStringify(value) {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value).filter(([, v]) => v !== void 0).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+function takeReview(analysis) {
+  const review = analysis.monthly_review;
+  delete analysis.monthly_review;
+  return review && typeof review === "object" ? review : null;
+}
+function reviewMeta(review) {
+  const month = review && !review.error && typeof review.month === "string" ? review.month : null;
+  const write = review?.history_write;
+  const historyWrite = write === "written" || write === "skipped_shorter" || write === "failed" || write === "disabled" ? write : "skipped";
+  return { month, historyWrite };
+}
+function reviewLine(review) {
+  if (!review || review.error) return "";
+  const c = review.commitments ?? {};
+  const parts = [];
+  if (c.graded?.length) {
+    const s = c.summary ?? {};
+    const scope = review.complete ? t2("\uCC44\uC810", "graded") : t2(`\uC911\uAC04 \uC810\uAC80(${String(review.through ?? "")}\uAE4C\uC9C0)`, `mid-month check (through ${String(review.through ?? "")})`);
+    parts.push(
+      t2(
+        `${monthLabel(review.month)} \uC57D\uC18D ${scope}: \uB2EC\uC131 ${s.achieved ?? 0} \xB7 \uBD80\uBD84 ${s.partial ?? 0} \xB7 \uBBF8\uB2EC ${s.missed ?? 0} \xB7 \uB370\uC774\uD130 \uBD80\uC871 ${s.insufficient_data ?? 0}`,
+        `${monthLabel(review.month)} commitments ${scope}: achieved ${s.achieved ?? 0} \xB7 partly ${s.partial ?? 0} \xB7 missed ${s.missed ?? 0} \xB7 not enough data ${s.insufficient_data ?? 0}`
+      )
+    );
+  } else if (review.is_first_month) {
+    parts.push(t2(`${monthLabel(review.month)}\uC774 \uCCAB \uAE30\uB85D\uC774\uB77C \uAE30\uC900\uC120\uC73C\uB85C \uC800\uC7A5\uB410\uC2B5\uB2C8\uB2E4.`, `${monthLabel(review.month)} is the first record, saved as the baseline.`));
+  }
+  if (c.upcoming?.length) parts.push(t2(`\uB2E4\uC74C \uB2EC \uC9C4\uD589 \uC911 \uC57D\uC18D ${c.upcoming.length}\uAC1C`, `${c.upcoming.length} commitment(s) in progress for next month`));
+  return parts.join(" / ");
+}
+var appHtmlCache = null;
+async function readAppHtml(pluginRoot) {
+  const overridePath = process.env.FITNMEAL_APP_HTML;
+  const target = overridePath ? path.resolve(overridePath) : path.join(pluginRoot, "mcp-app", "dist", "index.html");
+  const st = await fs.stat(target, { bigint: true });
+  if (appHtmlCache && appHtmlCache.target === target && appHtmlCache.mtimeNs === st.mtimeNs && appHtmlCache.size === st.size) {
+    return appHtmlCache.text;
+  }
+  const text = await fs.readFile(target, "utf-8");
+  appHtmlCache = { target, mtimeNs: st.mtimeNs, size: st.size, text };
+  return text;
+}
+function makeTextSummary(payload) {
+  const active = payload.activeDataset;
+  const insights = payload.insights ?? [];
+  if (!active) {
+    return t2(
+      "Fit&Meal Workbench\uAC00 \uC5F4\uB838\uC2B5\uB2C8\uB2E4. \uD604\uC7AC \uBD88\uB7EC\uC628 CSV\uAC00 \uC5C6\uC73C\uBBC0\uB85C \uC0AC\uC774\uB4DC \uD328\uB110\uC5D0\uC11C \uB85C\uCEEC CSV\uB97C \uB4DC\uB798\uADF8\uC564\uB4DC\uB86D\uD558\uAC70\uB098 \uC0D8\uD50C \uB370\uC774\uD130\uB97C \uC120\uD0DD\uD558\uC138\uC694.",
+      "Fit&Meal Workbench is open. No CSV is loaded yet: drag a local CSV onto the side panel or pick one there."
+    );
+  }
+  return [
+    `${t2("Fit&Meal Workbench \uD65C\uC131 \uB370\uC774\uD130", "Fit&Meal Workbench active data")}: ${active.filename} (${active.period})`,
+    t2(
+      `\uC6B4\uB3D9 ${active.workoutSessions}\uD68C \xB7 \uC2DD\uB2E8 ${active.mealCount}\uB07C \xB7 \uCCB4\uC911 ${active.weightCount}\uC77C \xB7 \uC800\uC7A5\uB41C \uC778\uC0AC\uC774\uD2B8 ${insights.length}\uAC74`,
+      `${active.workoutSessions} workouts \xB7 ${active.mealCount} meals \xB7 ${active.weightCount} weigh-ins \xB7 ${insights.length} saved insights`
+    ),
+    reviewLine(payload.review)
+  ].filter(Boolean).join("\n");
 }
 var WorkbenchStore = class {
   /** Language of the text the analyzer writes (warnings, review labels). Cached summaries in another language are re-analyzed. */
@@ -516,6 +587,7 @@ var WorkbenchStore = class {
   analysisCache = /* @__PURE__ */ new Map();
   briefingCache = /* @__PURE__ */ new Map();
   reviewCache = /* @__PURE__ */ new Map();
+  metricCatalogCache = null;
   constructor(pluginRoot, dataDir, profilePath = null) {
     this.pluginRoot = pluginRoot;
     this.dataDir = dataDir;
@@ -628,8 +700,7 @@ var WorkbenchStore = class {
   setLang(lang2) {
     if (lang2 !== this.lang) this.metricCatalogCache = null;
     this.lang = lang2;
-    serverLang = lang2;
-    setProfileLanguage(lang2);
+    setServerLang(lang2);
   }
   async writeState(state) {
     this.setLang(effectiveLang(state));
@@ -966,7 +1037,6 @@ var WorkbenchStore = class {
     if (metrics?.length) args.push("--metrics", metrics.join(","));
     return (await this.runScript(args)).json;
   }
-  metricCatalogCache = null;
   async metricCatalog() {
     if (!this.metricCatalogCache) {
       try {
@@ -1268,95 +1338,19 @@ var WorkbenchStore = class {
     };
   }
 };
-function stableStringify(value) {
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value).filter(([, v]) => v !== void 0).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableStringify(v)}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-function takeReview(analysis) {
-  const review = analysis.monthly_review;
-  delete analysis.monthly_review;
-  return review && typeof review === "object" ? review : null;
-}
-function reviewMeta(review) {
-  const month = review && !review.error && typeof review.month === "string" ? review.month : null;
-  const write = review?.history_write;
-  const historyWrite = write === "written" || write === "skipped_shorter" || write === "failed" || write === "disabled" ? write : "skipped";
-  return { month, historyWrite };
-}
-var MONTH_LABEL_RE = /^(\d{4})-(\d{2})$/;
-function monthLabel(month) {
-  const m = typeof month === "string" ? MONTH_LABEL_RE.exec(month) : null;
-  if (!m) return String(month ?? "");
-  const en = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m[2]) - 1];
-  return t2(`${Number(m[2])}\uC6D4`, en);
-}
-function reviewLine(review) {
-  if (!review || review.error) return "";
-  const c = review.commitments ?? {};
-  const parts = [];
-  if (c.graded?.length) {
-    const s = c.summary ?? {};
-    const scope = review.complete ? t2("\uCC44\uC810", "graded") : t2(`\uC911\uAC04 \uC810\uAC80(${String(review.through ?? "")}\uAE4C\uC9C0)`, `mid-month check (through ${String(review.through ?? "")})`);
-    parts.push(
-      t2(
-        `${monthLabel(review.month)} \uC57D\uC18D ${scope}: \uB2EC\uC131 ${s.achieved ?? 0} \xB7 \uBD80\uBD84 ${s.partial ?? 0} \xB7 \uBBF8\uB2EC ${s.missed ?? 0} \xB7 \uB370\uC774\uD130 \uBD80\uC871 ${s.insufficient_data ?? 0}`,
-        `${monthLabel(review.month)} commitments ${scope}: achieved ${s.achieved ?? 0} \xB7 partly ${s.partial ?? 0} \xB7 missed ${s.missed ?? 0} \xB7 not enough data ${s.insufficient_data ?? 0}`
-      )
-    );
-  } else if (review.is_first_month) {
-    parts.push(t2(`${monthLabel(review.month)}\uC774 \uCCAB \uAE30\uB85D\uC774\uB77C \uAE30\uC900\uC120\uC73C\uB85C \uC800\uC7A5\uB410\uC2B5\uB2C8\uB2E4.`, `${monthLabel(review.month)} is the first record, saved as the baseline.`));
-  }
-  if (c.upcoming?.length) parts.push(t2(`\uB2E4\uC74C \uB2EC \uC9C4\uD589 \uC911 \uC57D\uC18D ${c.upcoming.length}\uAC1C`, `${c.upcoming.length} commitment(s) in progress for next month`));
-  return parts.join(" / ");
-}
-var appHtmlCache = null;
-async function readAppHtml(pluginRoot) {
-  const overridePath = process.env.FITNMEAL_APP_HTML;
-  const target = overridePath ? path.resolve(overridePath) : path.join(pluginRoot, "mcp-app", "dist", "index.html");
-  const st = await fs.stat(target, { bigint: true });
-  if (appHtmlCache && appHtmlCache.target === target && appHtmlCache.mtimeNs === st.mtimeNs && appHtmlCache.size === st.size) {
-    return appHtmlCache.text;
-  }
-  const text = await fs.readFile(target, "utf-8");
-  appHtmlCache = { target, mtimeNs: st.mtimeNs, size: st.size, text };
-  return text;
-}
-function makeTextSummary(payload) {
-  const active = payload.activeDataset;
-  const insights = payload.insights ?? [];
-  if (!active) {
-    return t2(
-      "Fit&Meal Workbench\uAC00 \uC5F4\uB838\uC2B5\uB2C8\uB2E4. \uD604\uC7AC \uBD88\uB7EC\uC628 CSV\uAC00 \uC5C6\uC73C\uBBC0\uB85C \uC0AC\uC774\uB4DC \uD328\uB110\uC5D0\uC11C \uB85C\uCEEC CSV\uB97C \uB4DC\uB798\uADF8\uC564\uB4DC\uB86D\uD558\uAC70\uB098 \uC0D8\uD50C \uB370\uC774\uD130\uB97C \uC120\uD0DD\uD558\uC138\uC694.",
-      "Fit&Meal Workbench is open. No CSV is loaded yet: drag a local CSV onto the side panel or pick one there."
-    );
-  }
-  return [
-    `${t2("Fit&Meal Workbench \uD65C\uC131 \uB370\uC774\uD130", "Fit&Meal Workbench active data")}: ${active.filename} (${active.period})`,
-    t2(
-      `\uC6B4\uB3D9 ${active.workoutSessions}\uD68C \xB7 \uC2DD\uB2E8 ${active.mealCount}\uB07C \xB7 \uCCB4\uC911 ${active.weightCount}\uC77C \xB7 \uC800\uC7A5\uB41C \uC778\uC0AC\uC774\uD2B8 ${insights.length}\uAC74`,
-      `${active.workoutSessions} workouts \xB7 ${active.mealCount} meals \xB7 ${active.weightCount} weigh-ins \xB7 ${insights.length} saved insights`
-    ),
-    reviewLine(payload.review)
-  ].filter(Boolean).join("\n");
-}
-async function main() {
-  const { pluginRoot, dataDir, profilePath } = parseCliArgs(process.argv.slice(2));
-  const store = new WorkbenchStore(pluginRoot, dataDir, profilePath);
-  await store.ensureInitialized();
-  try {
-    const pruned = await store.pruneOrphanDatasetFiles();
-    if (pruned > 0) console.error(`[fitnmeal] removed ${pruned} dataset file(s) no longer listed.`);
-  } catch (err) {
-    console.error("[fitnmeal] dataset file cleanup failed:", err);
-  }
-  const server = new McpServer({
-    name: "fit-n-meal-coach",
-    version: "0.2.0"
-  });
+
+// mcp-server/src/tools.ts
+import crypto2 from "node:crypto";
+import fs2 from "node:fs/promises";
+import path2 from "node:path";
+import {
+  RESOURCE_MIME_TYPE,
+  registerAppResource,
+  registerAppTool
+} from "@modelcontextprotocol/ext-apps/server";
+import { z as z3 } from "zod";
+function registerWorkbenchResourcesAndTools(server, store) {
+  const { pluginRoot } = store;
   registerAppResource(
     server,
     "Fit&Meal Coach Workbench",
@@ -1386,9 +1380,9 @@ async function main() {
     {
       title: "Fit&Meal Coach",
       description: "Opens the interactive Fit&Meal coaching workbench (from the side panel + menu or the sidebar). Also call it to show newly saved insights in the UI right away.",
-      inputSchema: z2.object({
-        datasetId: z2.string().optional().describe("Dataset ID to switch to (omit to keep the active one)"),
-        tab: z2.enum(["overview", "review", "analyze", "insights", "profile"]).optional().describe("Tab to show first (overview | review (monthly commitments) | analyze | insights | profile)")
+      inputSchema: z3.object({
+        datasetId: z3.string().optional().describe("Dataset ID to switch to (omit to keep the active one)"),
+        tab: z3.enum(["overview", "review", "analyze", "insights", "profile"]).optional().describe("Tab to show first (overview | review (monthly commitments) | analyze | insights | profile)")
       }),
       _meta: {
         ui: {
@@ -1424,10 +1418,10 @@ async function main() {
     {
       title: "Load Fit&Meal CSV",
       description: "Saves CSV text dropped or chosen in the UI and aggregates it with the Python analyzer.",
-      inputSchema: z2.object({
-        filename: z2.string().optional(),
-        csvText: z2.string().optional(),
-        preset: z2.enum(["local_latest"]).optional()
+      inputSchema: z3.object({
+        filename: z3.string().optional(),
+        csvText: z3.string().optional(),
+        preset: z3.enum(["local_latest"]).optional()
       }),
       _meta: {
         ui: {
@@ -1449,7 +1443,7 @@ async function main() {
             };
           }
           filename = presets.localCsvName;
-          csvText = await fs.readFile(path.join(pluginRoot, filename), "utf-8");
+          csvText = await fs2.readFile(path2.join(pluginRoot, filename), "utf-8");
         }
         if (!csvText.trim()) {
           return {
@@ -1478,7 +1472,7 @@ async function main() {
     {
       title: "Select Dataset",
       description: "Makes one of the saved datasets the active one.",
-      inputSchema: z2.object({ datasetId: z2.string() }),
+      inputSchema: z3.object({ datasetId: z3.string() }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async ({ datasetId }) => {
@@ -1503,10 +1497,10 @@ async function main() {
     {
       title: "Save User Profile",
       description: "Saves the coaching profile (user-profile.md). Form mode sends profile (structured fields) + memos (per-section notes); markdown mode sends the raw profileMarkdown. On a YAML syntax error or invalid field values the existing file is kept and an error is returned.",
-      inputSchema: z2.object({
-        profileMarkdown: z2.string().optional(),
-        profile: z2.record(z2.string(), z2.unknown()).optional(),
-        memos: z2.record(z2.string(), z2.string()).optional()
+      inputSchema: z3.object({
+        profileMarkdown: z3.string().optional(),
+        profile: z3.record(z3.string(), z3.unknown()).optional(),
+        memos: z3.record(z3.string(), z3.string()).optional()
       }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
@@ -1547,14 +1541,14 @@ async function main() {
     {
       title: "Save UI Preferences",
       description: "Persists UI preferences: theme (system | light | dark), AI briefing model and effort, wide-screen sidebar (expanded | rail), overview mode (glance | detail) and detail tab.",
-      inputSchema: z2.object({
-        theme: z2.enum(["system", "light", "dark"]).optional(),
-        autoAiBriefing: z2.boolean().optional(),
-        briefingModel: z2.enum(["off", "flash", "pro"]).optional(),
-        briefingEffort: z2.enum(["low", "medium", "high"]).optional(),
-        sidebar: z2.enum(["expanded", "rail"]).optional(),
-        overviewMode: z2.enum(["glance", "detail"]).optional(),
-        detailTab: z2.enum(["workout", "diet", "comprehensive"]).optional()
+      inputSchema: z3.object({
+        theme: z3.enum(["system", "light", "dark"]).optional(),
+        autoAiBriefing: z3.boolean().optional(),
+        briefingModel: z3.enum(["off", "flash", "pro"]).optional(),
+        briefingEffort: z3.enum(["low", "medium", "high"]).optional(),
+        sidebar: z3.enum(["expanded", "rail"]).optional(),
+        overviewMode: z3.enum(["glance", "detail"]).optional(),
+        detailTab: z3.enum(["workout", "diet", "comprehensive"]).optional()
       }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
@@ -1597,9 +1591,9 @@ async function main() {
     {
       title: "Set Workbench Language",
       description: "Sets the workbench language (auto | ko | en) and reports the UI's locale, which resolves auto. Returns the full workbench payload, re-analyzed in the new language when it changed.",
-      inputSchema: z2.object({
-        language: z2.enum(["auto", "ko", "en"]).optional(),
-        uiLocale: z2.string().max(35).optional()
+      inputSchema: z3.object({
+        language: z3.enum(["auto", "ko", "en"]).optional(),
+        uiLocale: z3.string().max(35).optional()
       }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
@@ -1623,7 +1617,7 @@ async function main() {
     {
       title: "Get Dataset AI Briefing",
       description: "Returns the AI chart-notes and conclusions briefing JSON saved for a dataset.",
-      inputSchema: z2.object({ datasetId: z2.string() }),
+      inputSchema: z3.object({ datasetId: z3.string() }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async ({ datasetId }) => {
@@ -1640,7 +1634,7 @@ async function main() {
     {
       title: "Delete Dataset",
       description: "Removes a loaded dataset from the list and deletes the workbench's copy of the CSV, its analysis summary and AI briefing. The original CSV file and saved insights stay.",
-      inputSchema: z2.object({ datasetId: z2.string() }),
+      inputSchema: z3.object({ datasetId: z3.string() }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async ({ datasetId }) => {
@@ -1661,9 +1655,9 @@ async function main() {
     {
       title: "Update Commitment",
       description: "Accepts a monthly commitment (accept: proposed \u2192 active, at most 3 a month), drops it (drop), or changes its target (edit_target).",
-      inputSchema: z2.object({
-        id: z2.string(),
-        action: z2.enum(["accept", "drop", "edit_target"]),
+      inputSchema: z3.object({
+        id: z3.string(),
+        action: z3.enum(["accept", "drop", "edit_target"]),
         target: CommitmentTargetSchema.optional()
       }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
@@ -1692,9 +1686,9 @@ async function main() {
     {
       title: "Adopt Coach Pick",
       description: "Adds a coach pick from the glance view as an active commitment for next month in one click. The target comes from the metric's default rule; the 3-a-month limit applies. Only possible from the latest month's data.",
-      inputSchema: z2.object({
-        metric: z2.string().describe("metric from review.suggested_metrics"),
-        reason: z2.string().optional().describe("reason from review.suggested_metrics (for the why text)")
+      inputSchema: z3.object({
+        metric: z3.string().describe("metric from review.suggested_metrics"),
+        reason: z3.string().optional().describe("reason from review.suggested_metrics (for the why text)")
       }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
@@ -1737,7 +1731,7 @@ async function main() {
     {
       title: "Replace Monthly Snapshot",
       description: "Saves the month's record again from the dataset's CSV. It overwrites even a saved record covering a longer period, so call it only after the user confirms.",
-      inputSchema: z2.object({ datasetId: z2.string().optional().describe("Omit for the active dataset") }),
+      inputSchema: z3.object({ datasetId: z3.string().optional().describe("Omit for the active dataset") }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async (args) => {
@@ -1764,7 +1758,7 @@ async function main() {
     {
       title: "Reset Monthly Review History",
       description: "Resets monthly snapshots and commitments. Nothing is deleted: the old records move to history.reset-<time> in the data folder.",
-      inputSchema: z2.object({ confirm: z2.literal(true) }),
+      inputSchema: z3.object({ confirm: z3.literal(true) }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async () => {
@@ -1774,7 +1768,7 @@ async function main() {
         content: [
           {
             type: "text",
-            text: backup ? t2(`\uC6D4\uBCC4 \uAE30\uB85D\uACFC \uC57D\uC18D\uC744 \uCD08\uAE30\uD654\uD588\uC2B5\uB2C8\uB2E4. \uC774\uC804 \uAE30\uB85D\uC740 ${path.basename(backup)}\uC5D0 \uBCF4\uAD00\uB429\uB2C8\uB2E4.`, `Monthly records and commitments were reset. The old records are kept in ${path.basename(backup)}.`) : t2("\uCD08\uAE30\uD654\uD560 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.", "There are no records to reset.")
+            text: backup ? t2(`\uC6D4\uBCC4 \uAE30\uB85D\uACFC \uC57D\uC18D\uC744 \uCD08\uAE30\uD654\uD588\uC2B5\uB2C8\uB2E4. \uC774\uC804 \uAE30\uB85D\uC740 ${path2.basename(backup)}\uC5D0 \uBCF4\uAD00\uB429\uB2C8\uB2E4.`, `Monthly records and commitments were reset. The old records are kept in ${path2.basename(backup)}.`) : t2("\uCD08\uAE30\uD654\uD560 \uAE30\uB85D\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.", "There are no records to reset.")
           }
         ],
         structuredContent: payload
@@ -1787,7 +1781,7 @@ async function main() {
     {
       title: "Get Saved Insight IDs",
       description: "Returns the IDs of saved insights so the UI can check whether a new insight arrived without rebuilding the full workbench payload.",
-      inputSchema: z2.object({}),
+      inputSchema: z3.object({}),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async () => {
@@ -1808,7 +1802,7 @@ async function main() {
     {
       title: "Delete Saved Insight",
       description: "Deletes a saved insight card.",
-      inputSchema: z2.object({ insightId: z2.string() }),
+      inputSchema: z3.object({ insightId: z3.string() }),
       _meta: { ui: { resourceUri: APP_URI, visibility: ["app"] } }
     },
     async ({ insightId }) => {
@@ -1827,9 +1821,9 @@ async function main() {
     {
       title: "Get Active Fit&Meal Context",
       description: "Returns the analysis JSON of the CSV active in the Fit&Meal workbench, the user profile, recent insights, the monthly review (monthlyReview: last month's grades, monthly trends, goal pace, candidate commitments), the metrics usable for commitments (metricCatalog), and workbenchLanguage (ko | en): write everything you save back in that language. Call it first when handling an analysis request from the workbench. Categories in the JSON are codes (late_night, tired, shoulder, ...); write them as plain words.",
-      inputSchema: z2.object({
-        persona: z2.enum(["trainer", "nutrition", "overview"]).optional(),
-        focusAreas: z2.array(z2.string()).optional()
+      inputSchema: z3.object({
+        persona: z3.enum(["trainer", "nutrition", "overview"]).optional(),
+        focusAreas: z3.array(z3.string()).optional()
       })
     },
     async (args) => {
@@ -1905,15 +1899,15 @@ async function main() {
     {
       title: "Save Coaching Insight to Workbench",
       description: "Saves the agent's coaching insight and suggested follow-up questions to the workbench, in workbenchLanguage. Then call open_fitnmeal_workbench(tab='insights') to show the card in the open side panel right away.",
-      inputSchema: z2.object({
-        persona: z2.enum(["trainer", "nutrition", "overview"]),
-        title: z2.string().describe("A title that reads at a glance"),
-        summary: z2.string().describe("2\u20133 sentence summary"),
-        highlights: z2.array(z2.string()).min(1).max(6).describe("3\u20135 key-point bullets"),
-        markdown: z2.string().describe("The full coaching text with specific numbers and prescriptions"),
-        followUpQuestions: z2.array(z2.string()).min(1).max(5).describe("2\u20134 suggested questions the user could ask next about this result"),
-        contextSnippet: z2.string().optional().describe("Summary of key numbers and hypotheses attached as chat context for follow-up questions"),
-        commitments: z2.array(CommitmentInputSchema).max(3).optional().describe(
+      inputSchema: z3.object({
+        persona: z3.enum(["trainer", "nutrition", "overview"]),
+        title: z3.string().describe("A title that reads at a glance"),
+        summary: z3.string().describe("2\u20133 sentence summary"),
+        highlights: z3.array(z3.string()).min(1).max(6).describe("3\u20135 key-point bullets"),
+        markdown: z3.string().describe("The full coaching text with specific numbers and prescriptions"),
+        followUpQuestions: z3.array(z3.string()).min(1).max(5).describe("2\u20134 suggested questions the user could ask next about this result"),
+        contextSnippet: z3.string().optional().describe("Summary of key numbers and hypotheses attached as chat context for follow-up questions"),
+        commitments: z3.array(CommitmentInputSchema).max(3).optional().describe(
           "1\u20133 measurable commitment proposals for next month, only with metricCatalog metrics. Saved as proposed; the user picks which to keep in the workbench. Saved only for the latest month's data."
         )
       })
@@ -1927,7 +1921,7 @@ ${t2("\uC694\uC57D", "Summary")}: ${args.summary}
 ${t2("\uD575\uC2EC", "Key points")}:
 ${args.highlights.map((h) => `- ${h}`).join("\n")}`;
         const item = {
-          id: `ins-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+          id: `ins-${Date.now().toString(36)}-${crypto2.randomBytes(2).toString("hex")}`,
           datasetId: activeMeta?.id ?? null,
           datasetFilename: activeMeta?.filename ?? null,
           persona: args.persona,
@@ -1981,9 +1975,9 @@ ${args.highlights.map((h) => `- ${h}`).join("\n")}`;
     {
       title: "Get Fit&Meal Monthly History",
       description: "Returns multi-month metric trends and past commitments from the saved monthly records. Use it for questions like 'How did my shoulder 1RM go over the last 3 months?' or 'How many commitments did I keep?'. Metric IDs follow metricCatalog.",
-      inputSchema: z2.object({
-        months: z2.number().int().min(1).max(24).optional().describe("\uCD5C\uADFC \uBA87 \uB2EC (\uAE30\uBCF8 6)"),
-        metrics: z2.array(z2.string()).max(12).optional().describe("Metric IDs (omit for weight, workouts, meal score, late-night snacks, note coverage)")
+      inputSchema: z3.object({
+        months: z3.number().int().min(1).max(24).optional().describe("\uCD5C\uADFC \uBA87 \uB2EC (\uAE30\uBCF8 6)"),
+        metrics: z3.array(z3.string()).max(12).optional().describe("Metric IDs (omit for weight, workouts, meal score, late-night snacks, note coverage)")
       })
     },
     async (args) => {
@@ -2000,8 +1994,8 @@ ${args.highlights.map((h) => `- ${h}`).join("\n")}`;
     {
       title: "Save AI Chart Briefing for Workbench Overview",
       description: "Saves to a CSV dataset the glance view's one-line conclusion and card lines (glance), and for the three detail tabs (workout, diet, weight) the per-section notes (explain: what \xB7 why \xB7 next) and coach conclusions (1\u20133). Write them in workbenchLanguage. Empty slots are filled with the workbench's rule-based text.",
-      inputSchema: z2.object({
-        datasetId: z2.string().optional().describe("Target dataset ID (omit for the active dataset)"),
+      inputSchema: z3.object({
+        datasetId: z3.string().optional().describe("Target dataset ID (omit for the active dataset)"),
         glance: GlanceSchema.optional().describe("The glance view's one-line conclusion and the weight, workout and diet card lines"),
         comprehensive: viewStorySchema(EXPLAIN_KEYS.comprehensive).describe(
           `Weight tab: conclusions + explain(${EXPLAIN_KEYS.comprehensive.join(", ")})`
@@ -2056,6 +2050,56 @@ ${args.highlights.map((h) => `- ${h}`).join("\n")}`;
       });
     }
   );
+}
+
+// mcp-server/src/server.ts
+function parseCliArgs(argv) {
+  const selfDir = path3.dirname(fileURLToPath(import.meta.url));
+  const inferredRoot = path3.resolve(selfDir, "../..");
+  let pluginRoot = process.env.PLUGIN_ROOT || inferredRoot;
+  let dataDir = process.env.PLUGIN_DATA || path3.join(pluginRoot, ".fitnmeal-data");
+  let profilePath = process.env.FITNMEAL_PROFILE_PATH || null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--plugin-root" && argv[i + 1]) {
+      pluginRoot = argv[i + 1];
+      i += 1;
+    } else if (arg.startsWith("--plugin-root=")) {
+      pluginRoot = arg.slice("--plugin-root=".length);
+    } else if (arg === "--data-dir" && argv[i + 1]) {
+      dataDir = argv[i + 1];
+      i += 1;
+    } else if (arg.startsWith("--data-dir=")) {
+      dataDir = arg.slice("--data-dir=".length);
+    } else if (arg === "--profile-path" && argv[i + 1]) {
+      profilePath = argv[i + 1];
+      i += 1;
+    } else if (arg.startsWith("--profile-path=")) {
+      profilePath = arg.slice("--profile-path=".length);
+    }
+  }
+  const resolvedRoot = existsSync2(pluginRoot) ? realpathSync(pluginRoot) : path3.resolve(pluginRoot);
+  return {
+    pluginRoot: resolvedRoot,
+    dataDir: path3.resolve(dataDir),
+    profilePath: profilePath ? path3.resolve(profilePath) : null
+  };
+}
+async function main() {
+  const { pluginRoot, dataDir, profilePath } = parseCliArgs(process.argv.slice(2));
+  const store = new WorkbenchStore(pluginRoot, dataDir, profilePath);
+  await store.ensureInitialized();
+  try {
+    const pruned = await store.pruneOrphanDatasetFiles();
+    if (pruned > 0) console.error(`[fitnmeal] removed ${pruned} dataset file(s) no longer listed.`);
+  } catch (err) {
+    console.error("[fitnmeal] dataset file cleanup failed:", err);
+  }
+  const server = new McpServer({
+    name: "fit-n-meal-coach",
+    version: "0.2.0"
+  });
+  registerWorkbenchResourcesAndTools(server, store);
   const transport = new StdioServerTransport();
   await server.connect(transport);
   store.backfillHistory().then((n) => {

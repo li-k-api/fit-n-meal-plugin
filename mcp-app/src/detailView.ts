@@ -5,6 +5,9 @@
  */
 import { codeLabel, getLocale, intlLocale, josa, localizedTable as pairs, tr } from "./i18n";
 import { evaluateAllNutrients, rankNutrientBottlenecks, type NutrientKey } from "./nutrients";
+import { esc, periodRange, TRIGGER_LABELS } from "./utils";
+
+export { periodRange };
 
 type Json = Record<string, any>;
 
@@ -25,15 +28,6 @@ const NUTRIENT_NEXT: Record<NutrientKey, Pair> = {
   fat: ["튀김 · 가공식품을 주 1~2회만 줄여 보세요.", "Cut fried and processed food by just 1–2 times a week."],
   sodium: ["국물은 건더기 위주로 먹고, 라면은 주 1회 이하로 줄여 보세요.", "Eat the solids rather than the broth in soups, and keep instant noodles to once a week."],
 };
-const TRIGGER_LABELS = pairs({
-  refined_carb_flour: ["정제탄수·밀가루", "Refined carbs & flour"],
-  dairy: ["유제품", "Dairy"],
-  spicy_high_sodium: ["맵고 짠 음식", "Spicy & salty food"],
-  fried_processed: ["튀김·가공식품", "Fried & processed food"],
-  alcohol: ["음주", "Alcohol"],
-  caffeine: ["카페인", "Caffeine"],
-  late_night: ["야식", "Late-night snacks"],
-});
 /** "<label> 다음 날" / "the day after <label>". */
 const IMPACT_LABELS = pairs({
   late_night: ["야식 먹은", "a late-night snack"],
@@ -49,15 +43,6 @@ const IMPACT_HABIT_NAMES = pairs({
   high_sodium: ["짠 식사", "salty meals"],
   high_refined_carb: ["정제탄수 많은 식사", "carb-heavy meals"],
 });
-
-function esc(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function n(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -83,24 +68,6 @@ function hourLabel(h: number | null): string {
 /** Profile focus areas; they use the same codes as the analysis's body parts. */
 function focusParts(profile: Json | undefined): Set<string> {
   return new Set((profile?.body?.focus ?? []) as string[]);
-}
-
-export function periodRange(period: string | undefined, timeline: Json[]): { start: Date; days: number } | null {
-  const m = /(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/.exec(period ?? "");
-  let start: Date | null = null;
-  let end: Date | null = null;
-  if (m) {
-    start = new Date(`${m[1]}T00:00:00Z`);
-    end = new Date(`${m[2]}T00:00:00Z`);
-  } else {
-    const dates = timeline.map((t) => String(t.date ?? "")).filter(Boolean).sort();
-    if (dates.length) {
-      start = new Date(`${dates[0]}T00:00:00Z`);
-      end = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
-    }
-  }
-  if (!start || !end || Number.isNaN(start.getTime()) || end < start) return null;
-  return { start, days: Math.round((end.getTime() - start.getTime()) / 86400000) + 1 };
 }
 
 /** Sessions per 7-day block from the period start (the last block may be shorter). */

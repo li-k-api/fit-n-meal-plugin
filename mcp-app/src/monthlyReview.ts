@@ -7,6 +7,7 @@
 import { icons } from "./icons";
 import { getLocale, intlLocale, tr, unitCode, unitText } from "./i18n";
 import { goalPrompt } from "./profileGoals";
+import { esc, nextMonth } from "./utils";
 
 export type Grade = "achieved" | "partial" | "missed" | "insufficient_data";
 export type CommitmentStatus = "proposed" | "active" | "dropped" | Grade;
@@ -139,15 +140,6 @@ const GRADE_META: Record<Grade, { label: [string, string]; cls: string }> = {
 };
 
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-function esc(value: unknown): string {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 export function monthLabel(month: string | null | undefined): string {
   const m = /^(\d{4})-(\d{2})$/.exec(month ?? "");
@@ -411,12 +403,6 @@ function paceBlock(review: MonthlyReview): string {
 }
 
 const FULL_NOTE = () => tr("3개를 모두 담았어요. 하나를 그만둬야 더 담을 수 있어요.", "All 3 are taken. Drop one to add another.");
-
-function nextMonth(month: string): string {
-  const [y, m] = month.split("-").map(Number);
-  const idx = y * 12 + m;
-  return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, "0")}`;
-}
 
 /** The status line at the top: what happened this month, in one sentence, and the coaching button. */
 function headSection(review: MonthlyReview, ctx: ReviewContext): string {

@@ -22,8 +22,28 @@
  */
 import { isScalar, parseDocument, stringify, visit, YAMLParseError, type Document } from "yaml";
 import { z } from "zod";
+import {
+  PROFILE_BOUNDS,
+  PROFILE_GOALS,
+  PROFILE_METRIC_SCALES,
+  PROFILE_SCHEMA_VERSION,
+  PROFILE_SECTION_KEYS,
+  PROFILE_SKIN_STATUSES,
+  type CoachingProfile,
+  type MemoKey,
+  type NumericBounds,
+  type ProfileMemos,
+  type ProfileSectionKey,
+} from "../../shared/profileSchema.js";
 
-export const PROFILE_SCHEMA_VERSION = 1;
+export {
+  PROFILE_SCHEMA_VERSION,
+  PROFILE_SECTION_KEYS,
+  type CoachingProfile,
+  type MemoKey,
+  type ProfileMemos,
+  type ProfileSectionKey,
+};
 
 /** Language of the messages and of the headings written into the file; the server sets it. */
 let lang: "ko" | "en" = "ko";
@@ -35,31 +55,32 @@ const t = (ko: string, en: string): string => (lang === "ko" ? ko : en);
 /** zod can't build a message per call, so the range refinement reports this code, translated in extractProfile. */
 const RANGE_ORDER = "range_order";
 
-const nonEmptyStrings = z.array(z.string().trim().min(1)).max(30);
-const range = (min: number, max: number) =>
+const nonEmptyStrings = z.array(z.string().trim().min(1)).max(PROFILE_BOUNDS.max_list_items);
+const intInBounds = (b: NumericBounds) => z.number().int().min(b.min).max(b.max);
+const range = (b: NumericBounds) =>
   z
-    .tuple([z.number().min(min).max(max), z.number().min(min).max(max)])
-    .refine(([a, b]) => a <= b, { message: RANGE_ORDER });
+    .tuple([z.number().min(b.min).max(b.max), z.number().min(b.min).max(b.max)])
+    .refine(([a, c]) => a <= c, { message: RANGE_ORDER });
 
 /** Field schemas per section. Kept flat so each field validates (and fails) independently. */
 const SECTION_FIELDS = {
   body: {
-    height_cm: z.number().min(100).max(250),
-    goal: z.enum(["cut", "maintain", "lean_gain", "bulk"]),
-    target_weight_kg: range(30, 250),
+    height_cm: z.number().min(PROFILE_BOUNDS.height_cm.min).max(PROFILE_BOUNDS.height_cm.max),
+    goal: z.enum(PROFILE_GOALS),
+    target_weight_kg: range(PROFILE_BOUNDS.target_weight_kg),
     focus: nonEmptyStrings,
   },
   training: {
-    days_per_week: z.number().int().min(1).max(7),
-    session_min: range(5, 300),
+    days_per_week: intInBounds(PROFILE_BOUNDS.days_per_week),
+    session_min: range(PROFILE_BOUNDS.session_min),
     equipment: nonEmptyStrings,
-    split: z.number().int().min(1).max(7),
+    split: intInBounds(PROFILE_BOUNDS.split),
     limits: nonEmptyStrings,
   },
   skin: {
     areas: nonEmptyStrings,
-    type: z.string().trim().min(1).max(40),
-    status: z.enum(["stable", "watch", "flare"]),
+    type: z.string().trim().min(1).max(PROFILE_BOUNDS.skin_type_max_len),
+    status: z.enum(PROFILE_SKIN_STATUSES),
   },
   condition: {
     triggers: nonEmptyStrings,
@@ -73,22 +94,27 @@ const SECTION_FIELDS = {
     metrics: z
       .array(
         z.object({
-          key: z.string().trim().min(1).max(30),
-          label: z.string().trim().min(1).max(30).optional(),
-          scale: z.enum(["1-5", "h", "yn"]),
+          key: z.string().trim().min(1).max(PROFILE_BOUNDS.metric_key_max_len),
+          label: z.string().trim().min(1).max(PROFILE_BOUNDS.metric_label_max_len).optional(),
+          scale: z.enum(PROFILE_METRIC_SCALES),
         }),
       )
-      .max(12),
+      .max(PROFILE_BOUNDS.max_metrics),
   },
 } as const;
 
 type SectionFields = typeof SECTION_FIELDS;
-export type ProfileSectionKey = keyof SectionFields;
-export type CoachingProfile = {
-  [S in ProfileSectionKey]?: { [F in keyof SectionFields[S]]?: z.infer<SectionFields[S][F]> };
+type InferredProfile = {
+  [S in keyof SectionFields]?: { [F in keyof SectionFields[S]]?: z.infer<SectionFields[S][F]> };
 };
-
-export const PROFILE_SECTION_KEYS = Object.keys(SECTION_FIELDS) as ProfileSectionKey[];
+// Compile-time check: SECTION_FIELDS and shared/profileSchema.ts stay strictly identical.
+type _AssertProfileMatch = InferredProfile extends CoachingProfile
+  ? CoachingProfile extends InferredProfile
+    ? true
+    : never
+  : never;
+const _profileMatchCheck: _AssertProfileMatch = true;
+void _profileMatchCheck;
 
 /** Body sections, numbered like the pre-schema profile so its "## N." headings map onto them. */
 export const MEMO_SECTIONS: Array<{ key: MemoKey; heading: [ko: string, en: string] }> = [
@@ -100,8 +126,6 @@ export const MEMO_SECTIONS: Array<{ key: MemoKey; heading: [ko: string, en: stri
 ];
 /** The "extra" heading, in either language (the file may have been written in the other one). */
 const EXTRA_HEADINGS: [ko: string, en: string] = ["기타 메모", "Other notes"];
-export type MemoKey = "body" | "training" | "skin" | "diet" | "daily_log";
-export type ProfileMemos = Partial<Record<MemoKey, string>> & { extra?: string };
 
 export interface ParsedProfile {
   profile: CoachingProfile;
@@ -254,7 +278,7 @@ export function readPaceOverride(markdown: string): [number, number] | null {
     const { yamlText, yamlStartLine } = splitFrontmatter(markdown);
     if (yamlText === null) return null;
     const js = parseYamlDoc(yamlText, yamlStartLine).toJS() as { body?: { pace_pct_per_week?: unknown } } | null;
-    const res = range(-3, 3).safeParse(js?.body?.pace_pct_per_week);
+    const res = range(PROFILE_BOUNDS.pace_pct_per_week).safeParse(js?.body?.pace_pct_per_week);
     return res.success ? res.data : null;
   } catch {
     return null;
