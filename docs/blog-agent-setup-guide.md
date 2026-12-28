@@ -21,10 +21,7 @@
 ## 2. 에이전트별 설치 방법
 
 ### A. Antigravity 2.0 (v2.34.0+ / v2.35.x MCP Apps 지원)
-1. 플러그인 빌드를 확인합니다(최초 1회):
-   ```bash
-   npm install && npm run build
-   ```
+1. 저장소에는 사전 빌드된 워크벤치(`mcp-app/dist/index.html`)와 외부 의존성까지 번들된 MCP 서버(`mcp-server/dist/server.mjs`)가 포함되어 있어 `npm install`이나 빌드 없이 바로 연결할 수 있습니다. (TypeScript 소스를 직접 수정한 경우에만 `npm install && npm run build`를 실행합니다.)
 2. 글로벌 플러그인 디렉토리에 심볼릭 링크를 연결합니다:
    ```bash
    ln -sfn /path/to/fit-n-meal-plugin ~/.gemini/config/plugins/fit-n-meal-coach

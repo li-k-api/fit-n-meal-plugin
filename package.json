@@ -1,14 +1,19 @@
 {
   "name": "fit-n-meal-coach",
   "version": "0.2.0",
+  "description": "Multi-persona coaching skills (training, nutrition & condition, overview), monthly review & commitment tracking, and offline HTML dashboard generator for Fit&Meal exported CSV data.",
   "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "build:app": "vite build --config mcp-app/vite.config.ts",
-    "build:server": "esbuild mcp-server/src/server.ts --bundle --platform=node --format=esm --packages=external --outfile=mcp-server/dist/server.mjs",
+    "build:server": "node mcp-server/build.mjs",
     "build": "npm run build:app && npm run build:server",
-    "test:mcp": "node mcp-server/test-smoke.mjs && node mcp-server/test-history.mjs && node mcp-server/test-unit.mjs"
+    "test:py": "python3 -m unittest discover -s tests -v",
+    "test:app": "node mcp-app/test-unit.mjs",
+    "test:mcp": "node mcp-server/test-unit.mjs && node mcp-server/test-smoke.mjs && node mcp-server/test-history.mjs",
+    "test": "npm run typecheck && npm run build && npm run test:py && npm run test:app && npm run test:mcp"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",

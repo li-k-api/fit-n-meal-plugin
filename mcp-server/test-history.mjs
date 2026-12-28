@@ -3,10 +3,10 @@
 // grading on the next month, history report, reset, and backfill of datasets loaded before the loop.
 // Every CSV is synthesized by monthCsv(); no personal data is used.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { startMcpServer } from "./test-harness.mjs";
 
 const PROFILE = `---
 schema: 1
@@ -46,54 +46,14 @@ function monthCsv(start, end, { lateNightEvery = 0, shoulderKg = 40, weightPerDa
   return `${lines.join("\n")}\n`;
 }
 
-async function startServer(dataDir, profilePath) {
-  const proc = spawn(
-    "node",
-    ["mcp-server/dist/server.mjs", "--plugin-root", process.cwd(), "--data-dir", dataDir, "--profile-path", profilePath],
-    // Korean, as most assertions read Korean text; language switching has its own checks in test-smoke.
-    { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, LC_ALL: "ko_KR.UTF-8" } },
-  );
-  let buffer = "";
-  let stderr = "";
-  let nextId = 1;
-  const pending = new Map();
-  proc.stdout.on("data", (chunk) => {
-    buffer += chunk.toString("utf-8");
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      const msg = JSON.parse(line);
-      if (msg.id != null && pending.has(msg.id)) {
-        const { resolve, reject, timer } = pending.get(msg.id);
-        clearTimeout(timer);
-        pending.delete(msg.id);
-        if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-        else resolve(msg.result);
-      }
-    }
+const startServer = (dataDir, profilePath) =>
+  startMcpServer({
+    dataDir,
+    profilePath,
+    clientName: "history-test",
+    locale: "ko_KR.UTF-8",
+    timeoutMs: 10_000,
   });
-  proc.stderr.on("data", (chunk) => {
-    stderr += chunk.toString("utf-8");
-  });
-  const rpc = (method, params = {}) =>
-    new Promise((resolve, reject) => {
-      const id = nextId++;
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        reject(new Error(`Timeout waiting for ${method} (stderr: ${stderr})`));
-      }, 10000);
-      pending.set(id, { resolve, reject, timer });
-      proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    });
-  await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "history-test", version: "1.0.0" } });
-  proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
-  return {
-    call: (name, args = {}) => rpc("tools/call", { name, arguments: args }),
-    tools: () => rpc("tools/list"),
-    stop: () => proc.kill(),
-  };
-}
 
 const text = (res) => res.content?.[0]?.text ?? "";
 const exists = (p) => fs.access(p).then(() => true, () => false);

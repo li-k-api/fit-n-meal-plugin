@@ -13,7 +13,7 @@ description: Fit&Meal 월간 CSV의 전체 섹션(운동·식단·체중·일일
    - 사용자의 CSV 파일(미지정 시 `fitnmeal_*.csv`)과 `user-profile.md`를 확인합니다. 워크벤치 **프로필** 화면과 같은 파일입니다. 맨 위 YAML frontmatter의 구조화 값을 우선 쓰고, 섹션 메모(`## 1. 신체 · 목표` 등)로 맥락을 보완합니다. frontmatter가 없는 예전 형식이면 메모만 읽습니다.
      - 종합 판단에는 `body.goal`·`body.target_weight_kg`(체중 추이를 목표 방향으로 해석), `training.days_per_week`(실제 주당 횟수와 비교), `daily_log.metrics`(수치 기록이 있으면 추세 요약)를 우선 사용합니다.
 2. **분석 + 월간 기록 저장**
-   - frontmatter를 JSON으로 저장한 뒤(예: `.fitnmeal-data/tmp/profile.json`. OS와 상관없이 쓰도록 `/tmp` 대신 이 폴더를 씁니다), 아래 명령으로 분석과 월간 회고를 한 번에 실행합니다. `--history-dir`가 그 달의 스냅샷을 저장하고 지난달 약속을 채점해 JSON에 `monthly_review`를 붙입니다.
+   - frontmatter를 JSON으로 저장한 뒤(예: `.fitnmeal-data/tmp/profile.json`. OS와 상관없이 쓰도록 `/tmp` 대신 이 폴더를 씁니다. frontmatter가 없거나 프로필 파일이 아직 없으면 `--profile-json`만 생략), 아래 명령으로 분석과 월간 회고를 한 번에 실행합니다. `--history-dir`가 그 달의 스냅샷을 저장하고 지난달 약속을 채점해 JSON에 `monthly_review`를 붙입니다.
      ```bash
      python3 scripts/analyze_csv.py <csv_path> --format json --profile-json .fitnmeal-data/tmp/profile.json --history-dir .fitnmeal-data/history
      ```

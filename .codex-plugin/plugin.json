@@ -1,5 +1,5 @@
 {
   "name": "fit-n-meal-coach",
-  "version": "0.1.0",
-  "description": "Multi-persona coaching skills and offline HTML dashboard generator for Fit&Meal exported CSV data."
+  "version": "0.2.0",
+  "description": "Multi-persona coaching skills (training, nutrition & condition, overview), monthly review & commitment tracking, and offline HTML dashboard generator for Fit&Meal exported CSV data."
 }

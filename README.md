@@ -11,14 +11,12 @@ Fit&Meal 앱에서 내보낸 월간 CSV를 분석하고, 3명의 페르소나 �
 - **월간 회고 (이달의 약속)**: 매달 핵심 지표를 기록하고 지난달 약속을 자동 채점합니다. 달별 흐름과 목표 체중까지의 속도를 보여주고, 다음 달 약속을 1~3개 정합니다.
 - **코치 스킬 3종**: `fitnmeal-trainer`(운동) · `fitnmeal-nutrition`(식단 · 피부 컨디션) · `fitnmeal-overview`(종합 · 월간 회고)
 - **Python 엔진**: 표준 라이브러리만 써서 `pip install`이 필요 없습니다.
+- **무설치 번들 포함**: 빌드된 워크벤치(`mcp-app/dist/index.html`)와 외부 의존성까지 포함된 서버 번들(`mcp-server/dist/server.mjs`)이 저장소에 들어 있어, 사용자는 `npm install`이나 빌드 없이 바로 연결해 씁니다.
 
 ## 빠른 시작
 
 Node.js(LTS)와 Python 3이 필요합니다. macOS와 Windows에서 동작합니다.
-
-```bash
-npm install && npm run build
-```
+빌드 결과물이 저장소에 포함되어 있으므로 일반 사용 시 `npm install`이나 별도 빌드 없이 아래 연결만 하면 됩니다.
 
 | 에이전트 | 설치 |
 | :--- | :--- |
@@ -42,9 +40,18 @@ npm install && npm run build
 ## 개발
 
 ```bash
-npm run build                               # mcp-app · mcp-server 빌드
-npm run test:mcp                            # MCP 서버 테스트
-python3 -m unittest discover -s tests -v    # Python 엔진 테스트
+npm install            # 소스 수정 · 테스트 실행 시 최초 1회
+npm run build          # mcp-app · mcp-server 번들 재빌드
+npm test               # 타입체크 + 빌드 + Python · 프론트 · MCP 통합 검증
+```
+
+개별 검증 스크립트:
+
+```bash
+npm run typecheck      # TypeScript 타입체크 (tsc --noEmit)
+npm run test:py        # Python 엔진 테스트
+npm run test:app       # 프론트엔드 순수 로직 단위 테스트
+npm run test:mcp       # MCP 서버 단위 · 매니페스트 · 번들 · 통합 테스트
 ```
 
 ## 라이선스

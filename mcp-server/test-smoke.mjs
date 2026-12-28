@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { startMcpServer } from "./test-harness.mjs";
 
+const pkg = JSON.parse(await fs.readFile(path.join(process.cwd(), "package.json"), "utf-8"));
 const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), "fitnmeal-mcp-"));
 // Never touch the developer's real <repo>/user-profile.md: point the server at a temp profile.
 const tmpProfilePath = path.join(tmpDataDir, "test-user-profile.md");
@@ -17,80 +18,20 @@ for (const ext of ["csv", "summary.json", "briefing.json"]) {
   await fs.writeFile(path.join(tmpDataDir, "datasets", `${ORPHAN_ID}.${ext}`), "orphan", "utf-8");
 }
 await fs.writeFile(path.join(tmpDataDir, "datasets", "keep-me.txt"), "not a dataset file", "utf-8");
-const serverProc = spawn(
-  "node",
-  [
-    "mcp-server/dist/server.mjs",
-    "--plugin-root",
-    process.cwd(),
-    "--data-dir",
-    tmpDataDir,
-    "--profile-path",
-    tmpProfilePath,
-  ],
-  // Korean by default (most assertions read Korean text); the language switch is checked below.
-  { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, LC_ALL: "ko_KR.UTF-8" } },
-);
 
-let buffer = "";
-const pending = new Map();
-let nextId = 1;
-
-serverProc.stdout.on("data", (chunk) => {
-  buffer += chunk.toString("utf-8");
-  const lines = buffer.split("\n");
-  buffer = lines.pop() ?? "";
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const msg = JSON.parse(trimmed);
-    if (msg.id != null && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(JSON.stringify(msg.error)));
-      else resolve(msg.result);
-    }
-  }
-});
-
-let stderrLog = "";
-serverProc.stderr.on("data", (chunk) => {
-  stderrLog += chunk.toString("utf-8");
-});
-
-function rpc(method, params = {}) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`Timeout waiting for ${method} (stderr: ${stderrLog})`));
-    }, 8000);
-    pending.set(id, {
-      resolve: (res) => {
-        clearTimeout(timer);
-        resolve(res);
-      },
-      reject: (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    });
-    serverProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-  });
-}
-
-function notify(method, params = {}) {
-  serverProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
-}
-
+let server = null;
 try {
-  const initRes = await rpc("initialize", {
-    protocolVersion: "2024-11-05",
-    capabilities: {},
-    clientInfo: { name: "smoke-test", version: "1.0.0" },
+  // Korean by default (most assertions read Korean text); the language switch is checked below.
+  server = await startMcpServer({
+    dataDir: tmpDataDir,
+    profilePath: tmpProfilePath,
+    clientName: "smoke-test",
+    locale: "ko_KR.UTF-8",
+    timeoutMs: 8000,
   });
+  const { rpc, initRes } = server;
   assert.equal(initRes.serverInfo.name, "fit-n-meal-coach");
-  notify("notifications/initialized");
+  assert.equal(initRes.serverInfo.version, pkg.version, "MCP server version matches package.json");
 
   const toolsRes = await rpc("tools/list");
   const openTool = toolsRes.tools.find((t) => t.name === "open_fitnmeal_workbench");
@@ -475,6 +416,6 @@ try {
 
   console.log("MCP smoke test PASSED (all assertions green)");
 } finally {
-  serverProc.kill();
+  server?.stop();
   await fs.rm(tmpDataDir, { recursive: true, force: true });
 }
