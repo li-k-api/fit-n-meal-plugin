@@ -69,9 +69,74 @@ function mcpSdkTreeshake(): Plugin {
   };
 }
 
+/**
+ * Strips leading indentation after newlines inside HTML/SVG template literals at build time
+ * (keeping `\n` intact so inline element spacing is unchanged and source files stay readable).
+ */
+function compactHtmlTemplates(): Plugin {
+  return {
+    name: "compact-html-templates",
+    transform(code, id) {
+      const normId = id.replaceAll("\\", "/");
+      if (!normId.includes("/mcp-app/src/") || !/\.[cm]?[jt]s$/.test(normId)) return null;
+      if (normId.endsWith("/prompts.ts") || normId.endsWith("/markdown.ts")) return null;
+      if (!code.includes("`")) return null;
+
+      const ast = this.parse(code);
+      const edits: Array<[number, number, string]> = [];
+
+      const walk = (node: unknown) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          for (const item of node) walk(item);
+          return;
+        }
+        const rec = node as Record<string, unknown>;
+        if (rec.type === "TemplateLiteral" && Array.isArray(rec.quasis)) {
+          const isHtml = rec.quasis.some((q) => {
+            const val = (q as { value?: { raw?: unknown } }).value;
+            return typeof val?.raw === "string" && /<\/?[a-zA-Z]/.test(val.raw);
+          });
+          if (isHtml) {
+            for (const q of rec.quasis) {
+              const qr = q as { start?: number; end?: number };
+              if (typeof qr.start === "number" && typeof qr.end === "number") {
+                const raw = code.slice(qr.start, qr.end);
+                const next = raw.replace(/\n[ \t]+/g, "\n");
+                if (next !== raw) edits.push([qr.start, qr.end, next]);
+              }
+            }
+          }
+          if (Array.isArray(rec.expressions)) {
+            for (const expr of rec.expressions) walk(expr);
+          }
+          return;
+        }
+        for (const [k, v] of Object.entries(rec)) {
+          if (k === "type" || k === "start" || k === "end" || k === "loc") continue;
+          if (v && typeof v === "object") walk(v);
+        }
+      };
+
+      walk(ast);
+      if (edits.length === 0) return null;
+
+      edits.sort((a, b) => b[0] - a[0]);
+      let out = code;
+      let lastStart = Infinity;
+      for (const [start, end, next] of edits) {
+        if (end > lastStart) continue;
+        out = `${out.slice(0, start)}${next}${out.slice(end)}`;
+        lastStart = start;
+      }
+      return out === code ? null : { code: out, map: null };
+    },
+  };
+}
+
 export default defineConfig({
   root: import.meta.dirname,
-  plugins: [mcpSdkTreeshake(), viteSingleFile()],
+  plugins: [mcpSdkTreeshake(), compactHtmlTemplates(), viteSingleFile()],
   build: {
     target: "esnext",
     outDir: path.resolve(import.meta.dirname, "dist"),

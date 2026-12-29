@@ -74,54 +74,75 @@ export function josa(word: string, pair: "이가" | "은는" | "을를"): string
   return `${word}${pair[0]}(${pair[1]})`;
 }
 
-type Names = Record<string, { ko: string; en: string }>;
+type Names = Record<string, readonly [ko: string, en: string]>;
 
 const BODY_PART: Names = {
-  chest: { ko: "가슴", en: "Chest" },
-  back: { ko: "등", en: "Back" },
-  legs: { ko: "하체", en: "Legs" },
-  arms: { ko: "팔", en: "Arms" },
-  shoulder: { ko: "어깨", en: "Shoulders" },
-  core: { ko: "코어", en: "Core" },
-  other: { ko: "기타", en: "Other" },
+  chest: ["가슴", "Chest"],
+  back: ["등", "Back"],
+  legs: ["하체", "Legs"],
+  arms: ["팔", "Arms"],
+  shoulder: ["어깨", "Shoulders"],
+  core: ["코어", "Core"],
+  other: ["기타", "Other"],
 };
 
 const CONDITION: Names = {
-  refreshed: { ko: "개운함", en: "Refreshed" },
-  normal: { ko: "보통", en: "Normal" },
-  tired: { ko: "지침", en: "Tired" },
-  unknown: { ko: "미기록", en: "Not recorded" },
+  refreshed: ["개운함", "Refreshed"],
+  normal: ["보통", "Normal"],
+  tired: ["지침", "Tired"],
+  unknown: ["미기록", "Not recorded"],
 };
 
 const MEAL_TYPE: Names = {
-  breakfast: { ko: "아침", en: "Breakfast" },
-  lunch: { ko: "점심", en: "Lunch" },
-  dinner: { ko: "저녁", en: "Dinner" },
-  snack: { ko: "간식", en: "Snack" },
-  late_night: { ko: "야식", en: "Late-night" },
-  unknown: { ko: "미분류", en: "Unclassified" },
+  breakfast: ["아침", "Breakfast"],
+  lunch: ["점심", "Lunch"],
+  dinner: ["저녁", "Dinner"],
+  snack: ["간식", "Snack"],
+  late_night: ["야식", "Late-night"],
+  unknown: ["미분류", "Unclassified"],
 };
 
 const MEAL_STYLE: Names = {
-  home_cooked: { ko: "집밥", en: "Home-cooked" },
-  eating_out: { ko: "외식", en: "Eating out" },
-  delivery: { ko: "배달·포장", en: "Delivery/takeout" },
-  convenience: { ko: "가공·간편식", en: "Processed/convenience" },
-  cafe: { ko: "카페·디저트", en: "Café/dessert" },
-  unknown: { ko: "미기록", en: "Not recorded" },
+  home_cooked: ["집밥", "Home-cooked"],
+  eating_out: ["외식", "Eating out"],
+  delivery: ["배달·포장", "Delivery/takeout"],
+  convenience: ["가공·간편식", "Processed/convenience"],
+  cafe: ["카페·디저트", "Café/dessert"],
+  unknown: ["미기록", "Not recorded"],
 };
 
 const SATIETY: Names = {
-  light: { ko: "가벼움", en: "Light" },
-  moderate: { ko: "적당함", en: "Just right" },
-  full: { ko: "배부름", en: "Full" },
+  light: ["가벼움", "Light"],
+  moderate: ["적당함", "Just right"],
+  full: ["배부름", "Full"],
 };
 
 const POST_STATE: Names = {
-  comfortable: { ko: "편안함", en: "Comfortable" },
-  bloated: { ko: "더부룩함", en: "Bloated" },
-  sleepy: { ko: "졸림", en: "Sleepy" },
-  upset: { ko: "속 불편", en: "Upset stomach" },
+  comfortable: ["편안함", "Comfortable"],
+  bloated: ["더부룩함", "Bloated"],
+  sleepy: ["졸림", "Sleepy"],
+  upset: ["속 불편", "Upset stomach"],
+};
+
+const WORKOUT_METHOD: Names = {
+  barbell: ["바벨", "Barbell"],
+  dumbbell: ["덤벨", "Dumbbell"],
+  machine: ["머신", "Machine"],
+  cable: ["케이블", "Cable"],
+  bodyweight: ["맨몸", "Bodyweight"],
+  smith: ["스미스머신", "Smith machine"],
+  kettlebell: ["케틀벨", "Kettlebell"],
+  band: ["밴드", "Resistance band"],
+  ez_bar: ["이지바", "EZ bar"],
+  other: ["기타", "Other"],
+};
+
+const GOAL_STATUS: Names = {
+  in_progress: ["진행중", "In progress"],
+  achieved: ["달성", "Achieved"],
+  ended: ["종료", "Ended"],
+  missed: ["미달성", "Missed"],
+  all_time_best: ["역대최고", "All-time best"],
 };
 
 const KINDS = {
@@ -131,6 +152,8 @@ const KINDS = {
   meal_style: MEAL_STYLE,
   satiety: SATIETY,
   post_state: POST_STATE,
+  workout_method: WORKOUT_METHOD,
+  goal_status: GOAL_STATUS,
 } as const;
 
 export type CodeKind = keyof typeof KINDS;
@@ -139,7 +162,7 @@ export type CodeKind = keyof typeof KINDS;
 export function codeLabel(kind: CodeKind, code: string | null | undefined): string {
   if (code == null) return "";
   const entry = KINDS[kind][code];
-  return entry ? entry[locale] : code;
+  return entry ? entry[locale === "ko" ? 0 : 1] : code;
 }
 
 /** Body parts in display order (the order of the weekly matrix). */
@@ -148,19 +171,24 @@ export const MEAL_TYPE_ORDER = ["breakfast", "lunch", "dinner", "snack", "late_n
 
 /** Review metric units (scripts/monthly_review.py), shown right after a number: "2.3회/주", "2.3/wk". */
 const UNIT: Names = {
-  per_week: { ko: "회/주", en: "/wk" },
-  sets_per_week: { ko: "세트/주", en: " sets/wk" },
-  points: { ko: "점", en: " pts" },
-  pct: { ko: "%", en: "%" },
-  pct_per_week: { ko: "%/주", en: "%/wk" },
-  kg: { ko: "kg", en: " kg" },
-  steps: { ko: "보", en: " steps" },
+  per_week: ["회/주", "/wk"],
+  sets_per_week: ["세트/주", " sets/wk"],
+  points: ["점", " pts"],
+  pct: ["%", "%"],
+  pct_per_week: ["%/주", "%/wk"],
+  kg: ["kg", " kg"],
+  steps: ["보", " steps"],
+  min_per_week: ["분/주", " min/wk"],
+  kg_per_week: ["kg/주", " kg/wk"],
+  meals_per_day: ["끼/일", " meals/day"],
+  days: ["일", " days"],
+  weeks: ["주", " weeks"],
 };
 
 /** Same, where a count reads better without "/주" ("지금 2.3회"). */
 const UNIT_SHORT: Names = {
-  per_week: { ko: "회", en: "/wk" },
-  sets_per_week: { ko: "세트", en: " sets/wk" },
+  per_week: ["회", "/wk"],
+  sets_per_week: ["세트", " sets/wk"],
 };
 
 /** Commitments saved before units became codes still carry the Korean text. */
@@ -174,5 +202,5 @@ export function unitCode(unit: string | null | undefined): string {
 export function unitText(unit: string | null | undefined, short = false): string {
   const code = unitCode(unit);
   const entry = (short && UNIT_SHORT[code]) || UNIT[code];
-  return entry ? entry[locale] : code;
+  return entry ? entry[locale === "ko" ? 0 : 1] : code;
 }

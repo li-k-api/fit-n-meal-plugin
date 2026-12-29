@@ -12,6 +12,10 @@ export interface SessionDetail {
   body_parts: string[];
   body_part_sets: Record<string, number>;
   primary_body_part: string;
+  start_time?: string | null;
+  end_time?: string | null;
+  session_title?: string | null;
+  from_watch?: boolean;
 }
 
 export interface WeeklySplitMatrix {
@@ -101,8 +105,12 @@ export function renderFatigueRestChart(workout: {
       const cx = xR(s.avg_rest_sec as number);
       const cy = yV(s.total_volume_kg);
       const radius = Math.min(Math.max(4.5 + (s.total_sets - 10) * 0.28, 4.5), 10);
-      const tipTitle = `${s.date} · ${codeLabel("body_part", s.primary_body_part)} (${codeLabel("condition", s.condition)})`;
+      const titlePart = s.session_title ? s.session_title : codeLabel("body_part", s.primary_body_part);
+      const tipTitle = `${s.date} · ${titlePart} (${codeLabel("condition", s.condition)})`;
+      const timeRange = s.start_time && s.end_time ? tr(`${s.start_time}~${s.end_time}`, `${s.start_time}–${s.end_time}`) : (s.start_time ?? "");
+      const metaBits = [timeRange ? tr(`시간: ${timeRange}`, `Time: ${timeRange}`) : "", s.from_watch ? tr("워치 측정", "Watch") : ""].filter(Boolean);
       const tipLines = [
+        ...(metaBits.length ? [metaBits.join(" · ")] : []),
         tr(`총 볼륨: ${fmtInt(s.total_volume_kg)}kg (${s.total_sets}세트)`, `Total volume: ${fmtInt(s.total_volume_kg)} kg (${s.total_sets} sets)`),
         tr(`평균 실제휴식: ${fmtNum(s.avg_rest_sec, 1)}초`, `Average actual rest: ${fmtNum(s.avg_rest_sec, 1)} s`),
         `${tr("수행 부위", "Body parts")}: ${s.body_parts.map((bp) => codeLabel("body_part", bp)).join(", ")}`,

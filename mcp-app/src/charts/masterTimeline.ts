@@ -20,6 +20,10 @@ export interface TimelineEntry {
     duration_min?: number | null;
     avg_rest_sec?: number | null;
     conditions: string[];
+    start_time?: string | null;
+    end_time?: string | null;
+    session_titles?: string[];
+    from_watch?: boolean;
   } | null;
   meal?: {
     meal_count: number;
@@ -374,8 +378,17 @@ export function renderMasterTimeline(timeline: TimelineEntry[], selectedDate: st
             `Weight: ${entry.weight.weight_kg} kg (7-day avg ${entry.weight.ma7_kg} kg${entry.weight.delta_kg != null ? `, ${fmtSigned(entry.weight.delta_kg, 1, " kg")} vs. the day before` : ""})`,
           )
         : tr("체중: 미측정", "Weight: not weighed");
+      const woExtra = entry.workout
+        ? [
+            entry.workout.start_time && entry.workout.end_time
+              ? tr(`${entry.workout.start_time}~${entry.workout.end_time}`, `${entry.workout.start_time}–${entry.workout.end_time}`)
+              : (entry.workout.start_time ?? ""),
+            entry.workout.session_titles?.length ? entry.workout.session_titles.join(", ") : "",
+            entry.workout.from_watch ? tr("워치", "Watch") : "",
+          ].filter(Boolean)
+        : [];
       const woLine = entry.workout
-        ? `${tr("운동", "Workout")}: ${entry.workout.body_parts.map((bp) => codeLabel("body_part", bp)).join("+")} ${entry.workout.total_sets}${tr("세트", " sets")} · ${fmtInt(entry.workout.total_volume_kg)}kg (${entry.workout.conditions[0] ? codeLabel("condition", entry.workout.conditions[0]) : tr("컨디션 미기록", "condition not recorded")})`
+        ? `${tr("운동", "Workout")}: ${entry.workout.body_parts.map((bp) => codeLabel("body_part", bp)).join("+")} ${entry.workout.total_sets}${tr("세트", " sets")} · ${fmtInt(entry.workout.total_volume_kg)}kg (${entry.workout.conditions[0] ? codeLabel("condition", entry.workout.conditions[0]) : tr("컨디션 미기록", "condition not recorded")})${woExtra.length ? ` · ${woExtra.join(" · ")}` : ""}`
         : tr("운동: 휴식", "Workout: rest");
       const ml = entry.meal;
       const mLine =

@@ -322,4 +322,12 @@ MESSAGES: dict[str, dict[str, str]] = {
     "html.times": _kv("{n}회", "{n}"),
     "html.feedback": _kv("일일 피드백 & 컨디션 타임라인", "Daily notes & condition timeline"),
     "html.no_feedback": _kv("피드백 기록이 없습니다.", "No daily notes."),
+    "html.goals_title": _kv("목표 진행률 요약", "Goal progress summary"),
+    "html.goals_weight_sub_date": _kv("남은 변화 {rem}kg · 목표일 {date} ({dday})", "{rem} kg to go · target {date} ({dday})"),
+    "html.goals_weight_sub_rem": _kv("남은 변화 {rem}kg", "{rem} kg to go"),
+    "html.goals_meal_val": _kv("본식 {main} / 목표 {target}끼 ({pct}%)", "Main {main} / {target} ({pct}%)"),
+    "html.goals_meal_sub": _kv("달성 {hit}/{days}일 ({rate}%) · 전체 평균 {all}끼/일", "Met {hit}/{days}d ({rate}%) · all meals avg {all}/d"),
+    "html.goals_streaks": _kv("연속 기록", "Streaks"),
+    "html.goals_met": _kv("달성", "On target"),
+    "html.goals_in_progress": _kv("진행중", "In progress"),
 }

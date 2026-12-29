@@ -6,7 +6,7 @@
  */
 import { icons } from "./icons";
 import { getLocale, intlLocale, tr, unitCode, unitText } from "./i18n";
-import { goalPrompt } from "./profileGoals";
+import { fmtWeightRange, goalPrompt } from "./profileGoals";
 import { esc, nextMonth } from "./utils";
 
 export type Grade = "achieved" | "partial" | "missed" | "insufficient_data";
@@ -362,7 +362,7 @@ function paceBlock(review: MonthlyReview): string {
         ),
       );
     if (p.target_range_kg && p.current_kg != null) {
-      const range = tr(`${p.target_range_kg[0]}~${p.target_range_kg[1]}kg`, `${p.target_range_kg[0]}–${p.target_range_kg[1]} kg`);
+      const range = fmtWeightRange(p.target_range_kg);
       if (p.in_target) bits.push(tr(`목표 <span class="num">${range}</span> 안`, `within the <span class="num">${range}</span> goal`));
       else if (p.eta_weeks != null)
         bits.push(

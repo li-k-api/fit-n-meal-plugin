@@ -40,7 +40,9 @@ export function buildBriefingPrompt(dataset: DatasetMeta): string {
     `   - 피부 · 컨디션 내용은 의학적 진단이 아니라 기록에서 보이는 단서로 쓰세요.`,
     `   - 전문 용어(\`MA7\`, \`1RM\`, \`n=\`) 대신 쉬운 말(7일 평균, 추정 최대 무게, 15일 중)을 쓰세요.`,
     `   - 카드의 큰 숫자와 차트는 워크벤치가 직접 계산하므로, 문장 속 숫자는 컨텍스트 JSON 값과 같아야 합니다.`,
-    `   - JSON의 카테고리 값(\`late_night\`, \`tired\`, \`shoulder\` 등 영문 코드)은 그대로 쓰지 말고 자연스러운 한국어(야식, 지침, 어깨 등)로 풀어 쓰세요.`,
+    `   - \`analysis.goals.count > 0\`이면 CSV \`[목표]\` 진행률(체중·주간 운동 횟수/시간/볼륨·일일 본식 끼니·연속 기록)을 근거로 쓰되, \`user-profile.md\` 목표가 있으면 프로필을 우선하세요.`,
+    `   - \`workout.time_of_day\`, \`workout.method_breakdown\`, \`correlations.workout_timing_context\`가 있으면 운동 시간대·방식·식사/수면 전후 맥락도 반영하세요.`,
+    `   - JSON의 카테고리 값(\`late_night\`, \`tired\`, \`shoulder\`, \`machine\`, \`in_progress\` 등 영문 코드)은 그대로 쓰지 말고 자연스러운 한국어(야식, 지침, 어깨, 머신, 진행중 등)로 풀어 쓰세요.`,
     `4. 저장 후 백그라운드 대화에는 2~3줄 완료 보고만 남기세요.`,
   ].join("\n");
 }
@@ -77,7 +79,9 @@ export function buildBriefingPromptEn(dataset: DatasetMeta): string {
     `   - Write skin and condition notes as clues from the records, not a medical diagnosis.`,
     `   - Use plain words (7-day average, estimated max weight, 15 of 30 days) instead of jargon (\`MA7\`, \`1RM\`, \`n=\`).`,
     `   - The workbench computes the big numbers and charts itself, so numbers in your sentences must match the context JSON.`,
-    `   - The JSON reports categories as codes (late_night, tired, shoulder, ...); write them as plain words.`,
+    `   - When \`analysis.goals.count > 0\`, reference CSV goal progress (weight, weekly sessions/duration/volume, daily main meals, streaks), giving priority to profile goals when set.`,
+    `   - When present, weave in \`workout.time_of_day\`, \`workout.method_breakdown\`, and \`correlations.workout_timing_context\`.`,
+    `   - The JSON reports categories as codes (late_night, tired, shoulder, machine, in_progress, ...); write them as plain words.`,
     `4. After saving, leave only a 2–3 line completion note in the background chat.`,
   ].join("\n");
 }

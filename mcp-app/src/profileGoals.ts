@@ -23,6 +23,47 @@ export function goalNutrients(profile: ProfileData | undefined): Set<string> {
   return new Set((profile?.diet?.improve ?? []).map((v) => IMPROVE_TO_NUTRIENT[v]).filter(Boolean));
 }
 
+export type GoalSource = "profile" | "csv";
+
+/** user-profile.md takes priority; fall back to an in-progress CSV [목표] target weight. */
+export function effectiveTargetWeight(
+  profile: Record<string, any> | undefined,
+  analysis: Record<string, any> | undefined,
+): { range: [number, number]; source: GoalSource } | null {
+  const target = profile?.body?.target_weight_kg;
+  if (Array.isArray(target) && target.length === 2 && target.every((v) => typeof v === "number" && Number.isFinite(v))) {
+    return { range: [target[0], target[1]], source: "profile" };
+  }
+  const cw = analysis?.goals?.weight;
+  if (cw?.status === "in_progress" && typeof cw.target_kg === "number" && Number.isFinite(cw.target_kg)) {
+    return { range: [cw.target_kg, cw.target_kg], source: "csv" };
+  }
+  return null;
+}
+
+/** user-profile.md takes priority; fall back to CSV [목표] weekly_sessions. */
+export function effectiveWeeklySessions(
+  profile: Record<string, any> | undefined,
+  analysis: Record<string, any> | undefined,
+): { value: number; source: GoalSource } | null {
+  const days = profile?.training?.days_per_week;
+  if (typeof days === "number" && Number.isFinite(days) && days > 0) return { value: days, source: "profile" };
+  const csvDays = analysis?.goals?.workout?.weekly_sessions?.target;
+  if (typeof csvDays === "number" && Number.isFinite(csvDays) && csvDays > 0) return { value: csvDays, source: "csv" };
+  return null;
+}
+
+export function fmtWeightRange(range: readonly [number, number]): string {
+  const f = (v: number) => String(Number(v.toFixed(1)));
+  return range[0] === range[1] ? tr(`${f(range[0])}kg`, `${f(range[0])} kg`) : tr(`${f(range[0])}~${f(range[1])}kg`, `${f(range[0])}–${f(range[1])} kg`);
+}
+
+export function isWeightTargetMet(current: number, target: number, direction?: string | null): boolean {
+  if (direction === "gain") return current >= target;
+  if (direction === "loss") return current <= target;
+  return Math.abs(current - target) <= 0.3;
+}
+
 /** Link that opens the profile screen at a section when a goal is missing. */
 export function goalPrompt(section: "body" | "training" | "diet" | "daily_log", text: string): string {
   return `<button type="button" class="link-btn goal-prompt" data-goto-profile="${section}">${esc(text)} →</button>`;

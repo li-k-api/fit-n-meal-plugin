@@ -5,6 +5,7 @@
  */
 import { codeLabel, getLocale, intlLocale, josa, localizedTable as pairs, tr } from "./i18n";
 import { evaluateAllNutrients, rankNutrientBottlenecks, type NutrientKey } from "./nutrients";
+import { effectiveTargetWeight, effectiveWeeklySessions, fmtWeightRange, isWeightTargetMet, type GoalSource } from "./profileGoals";
 import { esc, periodRange, TRIGGER_LABELS } from "./utils";
 
 export { periodRange };
@@ -161,8 +162,8 @@ export function renderCoachConclusions(o: {
     </section>`;
 }
 
-/** Weekly session bars with counts, week ranges and the profile target line. */
-export function renderWeeklySessionsChart(weeks: Array<{ label: string; count: number; days: number }>, target: number | null): string {
+/** Weekly session bars with counts, week ranges and the profile or CSV target line. */
+export function renderWeeklySessionsChart(weeks: Array<{ label: string; count: number; days: number }>, target: number | null, source: GoalSource = "profile"): string {
   if (!weeks.length) return `<p class="empty-inline">${tr("운동 기록이 없습니다.", "No workouts recorded.")}</p>`;
   const max = Math.max(...weeks.map((w) => w.count), target ?? 0, 1);
   const rows = weeks
@@ -180,15 +181,20 @@ export function renderWeeklySessionsChart(weeks: Array<{ label: string; count: n
         </div>`;
     })
     .join("");
-  return `<div class="dt-weeks" role="list">${rows}</div>${target ? `<p class="muted dt-weeks-legend">${tr(`세로선: 프로필 목표 주 ${target}회`, `Vertical line: profile target of ${target} a week`)}</p>` : ""}`;
+  const legend =
+    source === "csv"
+      ? tr(`세로선: CSV 목표 주 ${target}회`, `Vertical line: CSV goal of ${target} a week`)
+      : tr(`세로선: 프로필 목표 주 ${target}회`, `Vertical line: profile target of ${target} a week`);
+  return `<div class="dt-weeks" role="list">${rows}</div>${target ? `<p class="muted dt-weeks-legend">${legend}</p>` : ""}`;
 }
 
 /* ─── 운동 ────────────────────────────────────────────────────── */
 
-export function explainWorkoutFrequency(wo: Json, profile: Json | undefined, weeks: Array<{ label: string; count: number; days: number }>): Explain {
+export function explainWorkoutFrequency(wo: Json, profile: Json | undefined, weeks: Array<{ label: string; count: number; days: number }>, goals?: Json): Explain {
   const sessions = n(wo.total_clean_sessions) ?? 0;
   const perWeek = n(wo.avg_sessions_per_week);
-  const target = n(profile?.training?.days_per_week);
+  const wkGoal = effectiveWeeklySessions(profile, goals ? { goals } : undefined);
+  const target = wkGoal?.value ?? null;
   const full = weeks.filter((w) => w.days === 7);
   const low = full.length ? full.reduce((a, b) => (b.count < a.count ? b : a)) : null;
   const what = tr(
@@ -197,17 +203,18 @@ export function explainWorkoutFrequency(wo: Json, profile: Json | undefined, wee
   );
   let why: string;
   let next: string;
-  if (target != null && perWeek != null) {
+  if (wkGoal && target != null && perWeek != null) {
     const met = perWeek >= target - 0.25;
     const lowWeek = low?.label.split(" · ")[0];
+    const srcLabel = wkGoal.source === "csv" ? tr("CSV 목표", "CSV goal") : tr("프로필 목표", "profile target");
     why = met
       ? tr(
-          `프로필 목표 주 ${target}회를 채웠어요.${low && low.count < target ? ` 다만 ${lowWeek}는 ${low.count}회로 적었어요.` : ""}`,
-          `You met your profile target of ${target} a week.${low && low.count < target ? ` ${lowWeek} was light, though, at ${low.count}.` : ""}`,
+          `${srcLabel} 주 ${target}회를 채웠어요.${low && low.count < target ? ` 다만 ${lowWeek}는 ${low.count}회로 적었어요.` : ""}`,
+          `You met your ${srcLabel} of ${target} a week.${low && low.count < target ? ` ${lowWeek} was light, though, at ${low.count}.` : ""}`,
         )
       : tr(
-          `프로필 목표 주 ${target}회보다 ${fmt(target - perWeek)}회 적어요.${low ? ` 가장 적은 주는 ${lowWeek} ${low.count}회예요.` : ""}`,
-          `That's ${fmt(target - perWeek)} a week short of your profile target of ${target}.${low ? ` The lightest week was ${lowWeek}, with ${low.count}.` : ""}`,
+          `${srcLabel} 주 ${target}회보다 ${fmt(target - perWeek)}회 적어요.${low ? ` 가장 적은 주는 ${lowWeek} ${low.count}회예요.` : ""}`,
+          `That's ${fmt(target - perWeek)} a week short of your ${srcLabel} of ${target}.${low ? ` The lightest week was ${lowWeek}, with ${low.count}.` : ""}`,
         );
     next = met
       ? tr("빈도는 지금처럼 유지하고, 늘릴 것은 횟수보다 부위 균형이에요.", "Keep this frequency; what to build next is body-part balance, not more sessions.")
@@ -226,9 +233,13 @@ export function explainWorkoutFrequency(wo: Json, profile: Json | undefined, wee
 }
 
 export function explainBodyBalance(wo: Json, profile: Json | undefined): Explain | null {
+  const rank = (code: string) => {
+    const i = PART_ORDER.indexOf(code);
+    return i === -1 ? 99 : i;
+  };
   const parts = Object.entries((wo.body_parts ?? {}) as Record<string, Json>)
     .map(([code, v]) => ({ code, name: codeLabel("body_part", code), share: n(v.set_share_pct) ?? 0, days: n(v.days) ?? 0 }))
-    .sort((a, b) => PART_ORDER.indexOf(a.code) - PART_ORDER.indexOf(b.code));
+    .sort((a, b) => rank(a.code) - rank(b.code) || a.code.localeCompare(b.code));
   if (!parts.length) return null;
   const what = `${tr("세트 비중", "Share of sets")}: ${parts.map((p) => `${p.name} ${fmt(p.share, 0)}%`).join(" · ")}.`;
   const focus = focusParts(profile);
@@ -514,16 +525,26 @@ export function explainTimeline(analysis: Json, profile: Json | undefined): Expl
   );
   const lo = n(w.min_kg);
   const hi = n(w.max_kg);
-  const goalRange = profile?.body?.target_weight_kg;
+  const wtGoal = effectiveTargetWeight(profile, analysis);
   const ma7 = n(w.latest_ma7_kg);
-  const inGoal = Array.isArray(goalRange) && ma7 != null ? ma7 >= goalRange[0] && ma7 <= goalRange[1] : null;
-  const goal =
-    inGoal == null
-      ? ""
-      : tr(
-          ` 7일 평균은 목표 ${goalRange[0]}~${goalRange[1]}kg ${inGoal ? "안" : "밖"}이에요.`,
-          ` The 7-day average is ${inGoal ? "within" : "outside"} your ${goalRange[0]}–${goalRange[1]} kg goal.`,
-        );
+  let goal = "";
+  if (wtGoal && ma7 != null) {
+    const [gLo, gHi] = wtGoal.range;
+    const rStr = fmtWeightRange(wtGoal.range);
+    if (gLo !== gHi) {
+      const inGoal = ma7 >= gLo && ma7 <= gHi;
+      goal = tr(
+        ` 7일 평균은 목표 ${gLo}~${gHi}kg ${inGoal ? "안" : "밖"}이에요.`,
+        ` The 7-day average is ${inGoal ? "within" : "outside"} your ${gLo}–${gHi} kg goal.`,
+      );
+    } else {
+      const met = isWeightTargetMet(ma7, gLo, wtGoal.source === "csv" ? analysis.goals?.weight?.direction : null);
+      const src = wtGoal.source === "csv" ? tr("CSV 목표", "CSV goal") : tr("목표", "goal");
+      goal = met
+        ? tr(` 7일 평균은 ${src} ${rStr}에 도달했어요.`, ` The 7-day average has reached your ${src} of ${rStr}.`)
+        : tr(` 7일 평균은 ${src} ${rStr}까지 ${fmt(Math.abs(gLo - ma7))}kg 남았어요.`, ` The 7-day average is ${fmt(Math.abs(gLo - ma7))} kg from your ${src} of ${rStr}.`);
+    }
+  }
   const swing = fmt(hi != null && lo != null ? hi - lo : null);
   return {
     what,

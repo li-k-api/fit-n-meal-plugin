@@ -15,6 +15,7 @@ export interface ExerciseSeriesPoint {
 
 export interface ExerciseSeriesEntry {
   body_part: string;
+  method?: string | null;
   total_sets: number;
   sessions: number;
   max_weight_kg: number;
@@ -72,7 +73,7 @@ export function renderExerciseExplorer(
             ${trendStr}
           </div>
           <div class="ex-row-sub num muted">
-            <span>${esc(codeLabel("body_part", info.body_part))} · ${tr(`${info.sessions}세션 ${info.total_sets}세트`, `${info.sessions} sessions ${info.total_sets} sets`)}</span>
+            <span>${esc(codeLabel("body_part", info.body_part))}${info.method ? ` · ${esc(codeLabel("workout_method", info.method))}` : ""} · ${tr(`${info.sessions}세션 ${info.total_sets}세트`, `${info.sessions} sessions ${info.total_sets} sets`)}</span>
             <span>1RM ${info.best_est_1rm_kg}kg</span>
           </div>
         </button>

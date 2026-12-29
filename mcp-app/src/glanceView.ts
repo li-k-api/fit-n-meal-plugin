@@ -4,9 +4,9 @@
  * comparison is solid) → commitments → coach picks → a small data line.
  * Every card names its matching 자세히 section (`data-detail-jump="<tab>#<section id>"`).
  */
-import { codeLabel, josa, tr, unitText } from "./i18n";
+import { codeLabel, intlLocale, josa, tr, unitText } from "./i18n";
 import { evaluateAllNutrients, rankNutrientBottlenecks, type NutrientEvaluation } from "./nutrients";
-import { goalPrompt } from "./profileGoals";
+import { effectiveTargetWeight, effectiveWeeklySessions, fmtWeightRange, goalPrompt, isWeightTargetMet } from "./profileGoals";
 import { monthLabel, type MonthlyReview } from "./monthlyReview";
 import { esc, nextMonth, periodRange } from "./utils";
 
@@ -127,26 +127,26 @@ function weightMini(series: Json[], range: [number, number] | null): string {
   const last = rows[rows.length - 1];
   let band = "";
   let bandLabel = "";
+  const rangeText = range ? fmtWeightRange(range) : "";
   if (range && !edge) {
     const top = y(range[1]);
     const bottom = y(range[0]);
-    band = `
-      <rect class="gl-band" x="0" y="${top.toFixed(2)}" width="100" height="${(bottom - top).toFixed(2)}" />
-      <line class="gl-band-edge" x1="0" x2="100" y1="${top.toFixed(2)}" y2="${top.toFixed(2)}" vector-effect="non-scaling-stroke" />
-      <line class="gl-band-edge" x1="0" x2="100" y1="${bottom.toFixed(2)}" y2="${bottom.toFixed(2)}" vector-effect="non-scaling-stroke" />`;
-    bandLabel = `<span class="gl-wtarget" style="top:${((top / H) * 100).toFixed(1)}%">${tr("목표", "Goal")} ${fmt(range[0])}–${fmt(range[1])}kg</span>`;
+    band = range[0] === range[1]
+      ? `<line class="gl-band-edge" x1="0" x2="100" y1="${top.toFixed(2)}" y2="${top.toFixed(2)}" vector-effect="non-scaling-stroke" />`
+      : `<rect class="gl-band" x="0" y="${top.toFixed(2)}" width="100" height="${(bottom - top).toFixed(2)}" /><line class="gl-band-edge" x1="0" x2="100" y1="${top.toFixed(2)}" y2="${top.toFixed(2)}" vector-effect="non-scaling-stroke" /><line class="gl-band-edge" x1="0" x2="100" y1="${bottom.toFixed(2)}" y2="${bottom.toFixed(2)}" vector-effect="non-scaling-stroke" />`;
+    bandLabel = `<span class="gl-wtarget" style="top:${((top / H) * 100).toFixed(1)}%">${tr("목표", "Goal")} ${rangeText}</span>`;
   }
   const edgeLabel =
     range && edge
-      ? `<span class="gl-wedge">${tr("목표", "Goal")} ${fmt(range[0])}–${fmt(range[1])}kg ${edge === "above" ? tr("↑ 위쪽", "↑ above") : tr("↓ 아래쪽", "↓ below")}</span>`
+      ? `<span class="gl-wedge">${tr("목표", "Goal")} ${rangeText} ${edge === "above" ? tr("↑ 위쪽", "↑ above") : tr("↓ 아래쪽", "↓ below")}</span>`
       : "";
   const md = (iso: string) => {
     const m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
     return m ? `${Number(m[1])}/${Number(m[2])}` : iso;
   };
   const label = tr(
-    `7일 평균 체중 ${md(rows[0].date)} ${fmt(rows[0].avg)}kg에서 ${md(last.date)} ${fmt(last.avg)}kg${range ? `, 목표 ${fmt(range[0])}~${fmt(range[1])}kg` : ""}`,
-    `7-day average weight from ${fmt(rows[0].avg)} kg on ${md(rows[0].date)} to ${fmt(last.avg)} kg on ${md(last.date)}${range ? `, goal ${fmt(range[0])}–${fmt(range[1])} kg` : ""}`,
+    `7일 평균 체중 ${md(rows[0].date)} ${fmt(rows[0].avg)}kg에서 ${md(last.date)} ${fmt(last.avg)}kg${range ? `, 목표 ${rangeText}` : ""}`,
+    `7-day average weight from ${fmt(rows[0].avg)} kg on ${md(rows[0].date)} to ${fmt(last.avg)} kg on ${md(last.date)}${range ? `, goal ${rangeText}` : ""}`,
   );
   return `
     <div class="gl-wchart" role="img" aria-label="${esc(label)}">
@@ -229,9 +229,9 @@ interface WorkoutFacts {
   line: string;
 }
 
-function workoutFacts(wo: Json, profile: Json | undefined): WorkoutFacts {
+function workoutFacts(wo: Json, profile: Json | undefined, analysis: Json): WorkoutFacts {
   const perWeek = n(wo.avg_sessions_per_week);
-  const target = n(profile?.training?.days_per_week);
+  const target = effectiveWeeklySessions(profile, analysis)?.value ?? null;
   const met = perWeek != null && target != null ? perWeek >= target - 0.25 : null;
   const parts = Object.entries((wo.body_parts ?? {}) as Record<string, Json>)
     .filter(([code]) => code !== "other")
@@ -416,6 +416,66 @@ function picksCard(review: MonthlyReview | null | undefined, adoptBusy: string |
     </section>`;
 }
 
+function progBar(pct: number | null, label: string, good: boolean): string {
+  if (pct == null) return "";
+  const v = Math.max(0, Math.min(100, pct));
+  return `<progress class="gl-prog${good ? " is-good" : ""}" max="100" value="${v.toFixed(1)}" aria-label="${esc(label)}"></progress>`;
+}
+
+function csvGoalsCard(analysis: Json): string {
+  const goals = analysis.goals as Json | undefined;
+  if (!goals || !(Number(goals.count) > 0)) return "";
+  const items: string[] = [];
+  const gw = goals.weight as Json | null | undefined;
+  if (gw && (n(gw.target_kg) != null || n(gw.start_kg) != null)) {
+    const status = String(gw.status ?? "");
+    const stTone = status === "achieved" ? "good" : status === "missed" ? "warn" : "neutral";
+    const pct = n(gw.progress_pct);
+    const val = `${gw.start_kg != null ? `${fmt(n(gw.start_kg))} → ` : ""}${fmt(n(gw.current_kg))} / ${fmt(n(gw.target_kg))}kg${pct != null ? ` (${fmt(pct, 0)}%)` : ""}`;
+    const meta: string[] = [];
+    const rem = n(gw.remaining_kg);
+    if (rem != null) meta.push(tr(`남은 변화 ${signed(rem, 1, "kg")}`, `${signed(rem, 1, " kg")} to go`));
+    if (gw.target_date) {
+      const dr = n(gw.days_remaining);
+      const dday = dr == null ? "" : dr > 0 ? ` (D-${dr})` : dr === 0 ? " (D-Day)" : ` (D+${Math.abs(dr)})`;
+      meta.push(`${gw.target_date}${dday}`);
+    }
+    const req = n(gw.required_kg_per_week);
+    if (req != null) meta.push(tr(`주당 ${signed(req, 2, "kg")}`, `${signed(req, 2, " kg")}/wk`));
+    items.push(`<div class="gl-goal-item"><div class="gl-goal-head"><span>${tr("체중 목표", "Weight goal")}</span>${status ? badge(codeLabel("goal_status", status), stTone) : ""}</div><div class="gl-goal-val num">${esc(val)}</div>${progBar(pct, tr("체중 목표 진행률", "Weight goal progress"), status === "achieved")}${meta.length ? `<div class="gl-goal-meta num">${esc(meta.join(" · "))}</div>` : ""}</div>`);
+  }
+  const gwo = (goals.workout ?? {}) as Record<string, Json>;
+  const woDefs: Array<[string, string, string, boolean]> = [
+    ["weekly_sessions", tr("주간 운동 횟수", "Weekly workouts"), "per_week", false],
+    ["weekly_duration_min", tr("주간 운동 시간", "Weekly duration"), "min_per_week", false],
+    ["weekly_volume_kg", tr("주간 볼륨", "Weekly volume"), "kg_per_week", true],
+  ];
+  for (const [key, label, defUnit, isInt] of woDefs) {
+    const g = gwo[key];
+    if (!g) continue;
+    const f = (v: number | null) => (v == null ? "-" : isInt ? Math.round(v).toLocaleString(intlLocale()) : fmt(v, 1));
+    const unit = unitText(g.unit ?? defUnit);
+    const pct = n(g.progress_pct);
+    const met = Boolean(g.met);
+    items.push(`<div class="gl-goal-item"><div class="gl-goal-head"><span>${esc(label)}</span>${badge(met ? tr("달성", "On target") : tr("진행중", "In progress"), met ? "good" : "neutral")}</div><div class="gl-goal-val num">${esc(`${f(n(g.actual_per_week))} / ${f(n(g.target))}${unit}`)}${pct != null ? ` (${fmt(pct, 0)}%)` : ""}</div>${progBar(pct, label, met)}</div>`);
+  }
+  const gm = goals.meal?.daily_meals as Json | undefined;
+  if (gm) {
+    const pct = n(gm.progress_pct);
+    const met = Boolean(gm.met);
+    const meta = [tr(`달성 ${gm.days_meeting_target ?? 0}/${gm.meal_days ?? 0}일 (${fmt(n(gm.target_hit_rate_pct), 0)}%)`, `Met ${gm.days_meeting_target ?? 0}/${gm.meal_days ?? 0}d (${fmt(n(gm.target_hit_rate_pct), 0)}%)`)];
+    if (n(gm.actual_avg_per_day) != null) meta.push(tr(`전체 평균 ${fmt(n(gm.actual_avg_per_day))}끼/일`, `all meals ${fmt(n(gm.actual_avg_per_day))}/d`));
+    items.push(`<div class="gl-goal-item"><div class="gl-goal-head"><span>${tr("일일 목표 끼니 (본식)", "Daily target meals (main)")}</span>${badge(met ? tr("달성", "On target") : tr("진행중", "In progress"), met ? "good" : "neutral")}</div><div class="gl-goal-val num">${esc(tr(`본식 ${fmt(n(gm.actual_main_meals_per_day))} / 목표 ${fmt(n(gm.target), 0)}끼`, `Main ${fmt(n(gm.actual_main_meals_per_day))} / ${fmt(n(gm.target), 0)}`))}${pct != null ? ` (${fmt(pct, 0)}%)` : ""}</div>${progBar(pct, tr("일일 본식 목표 진행률", "Daily main-meal progress"), met)}<div class="gl-goal-meta num">${esc(meta.join(" · "))}</div></div>`);
+  }
+  const streaks = (goals.streaks ?? {}) as Record<string, number>;
+  const bestLabel = codeLabel("goal_status", "all_time_best");
+  const streakItems = Object.entries(streaks).map(([k, v]) => {
+    const text = k === "best_meal_days" ? tr(`최고 식단 연속 ${v}일`, `Best meal streak ${v}d`) : k === "best_workout_weeks" ? tr(`최고 운동 주간 연속 ${v}주`, `Best workout streak ${v}w`) : `${k} ${v}`;
+    return `<span class="mini-pill num">${esc(text)} · ${esc(bestLabel)}</span>`;
+  });
+  return `<section class="gl-card gl-wide" data-card="csv-goals" aria-label="${tr("CSV 목표 진행률", "CSV goal progress")}"><div class="gl-label"><span>${tr("CSV 목표 진행률", "CSV goal progress")}</span><span class="muted num">${tr(`${goals.count}개 항목`, `${goals.count} items`)}</span></div>${items.length ? `<div class="gl-goals-grid">${items.join("")}</div>` : ""}${streakItems.length ? `<div class="gl-streaks">${streakItems.join("")}</div>` : ""}</section>`;
+}
+
 export function renderGlanceView(input: GlanceInput): string {
   const { analysis, review, profile } = input;
   const wo = analysis.workout ?? {};
@@ -425,28 +485,35 @@ export function renderGlanceView(input: GlanceInput): string {
   const range = periodRange(input.period, timeline);
   const domains = analysis.available_domains ?? {};
 
-  const w = workoutFacts(wo, profile);
+  const w = workoutFacts(wo, profile, analysis);
   const diet = dietFacts(meal);
   const impact = pickImpact(analysis.correlations);
   const ai = input.ai ?? null;
 
   // Weight tile
   const ma7 = n(weight.latest_ma7_kg) ?? n(weight.latest_kg);
-  const targetRaw = profile?.body?.target_weight_kg;
-  const target: [number, number] | null =
-    Array.isArray(targetRaw) && targetRaw.length === 2 ? [Number(targetRaw[0]), Number(targetRaw[1])] : null;
+  const wtGoal = effectiveTargetWeight(profile, analysis);
+  const target = wtGoal?.range ?? null;
   const net = n(weight.net_change_kg);
   let weightBadge = "";
   let weightLine = net != null ? tr(`한 달 ${signed(net, 1, "kg")}`, `${signed(net, 1, " kg")} this month`) : "";
   if (ma7 != null && target) {
-    const inRange = ma7 >= target[0] && ma7 <= target[1];
-    weightBadge = badge(inRange ? tr("범위 안", "In range") : tr("범위 밖", "Out of range"), inRange ? "good" : "warn");
-    const gap = ma7 < target[0] ? target[0] - ma7 : ma7 - target[1];
-    weightLine += `${weightLine ? ", " : ""}${
-      inRange
-        ? tr(`목표 ${target[0]}~${target[1]}kg 안`, `within the ${target[0]}–${target[1]} kg goal`)
-        : tr(`목표보다 ${fmt(gap)}kg ${ma7 < target[0] ? "아래" : "위"}`, `${fmt(gap)} kg ${ma7 < target[0] ? "below" : "above"} the goal`)
-    }`;
+    if (target[0] !== target[1]) {
+      const inRange = ma7 >= target[0] && ma7 <= target[1];
+      weightBadge = badge(inRange ? tr("범위 안", "In range") : tr("범위 밖", "Out of range"), inRange ? "good" : "warn");
+      const gap = ma7 < target[0] ? target[0] - ma7 : ma7 - target[1];
+      weightLine += `${weightLine ? ", " : ""}${
+        inRange
+          ? tr(`목표 ${target[0]}~${target[1]}kg 안`, `within the ${target[0]}–${target[1]} kg goal`)
+          : tr(`목표보다 ${fmt(gap)}kg ${ma7 < target[0] ? "아래" : "위"}`, `${fmt(gap)} kg ${ma7 < target[0] ? "below" : "above"} the goal`)
+      }`;
+    } else {
+      const met = isWeightTargetMet(ma7, target[0], wtGoal?.source === "csv" ? analysis.goals?.weight?.direction : null);
+      weightBadge = badge(met ? tr("목표 달성", "On target") : tr("진행중", "In progress"), met ? "good" : "neutral");
+      const src = wtGoal?.source === "csv" ? tr("CSV 목표", "CSV goal") : tr("목표", "goal");
+      const rStr = fmtWeightRange(target);
+      weightLine += `${weightLine ? ", " : ""}${met ? tr(`${src} ${rStr} 도달`, `reached ${src} ${rStr}`) : tr(`${src} ${rStr}까지 ${fmt(Math.abs(target[0] - ma7))}kg 남음`, `${fmt(Math.abs(target[0] - ma7))} kg to ${src} ${rStr}`)}`;
+    }
   }
   const weightTile = domains.weight
     ? `
@@ -529,6 +596,7 @@ export function renderGlanceView(input: GlanceInput): string {
     domains.meal ? tr(`식단 ${meal.overall?.meal_count ?? 0}끼`, `${meal.overall?.meal_count ?? 0} meals`) : null,
     domains.weight ? tr(`체중 ${weight.count ?? 0}일`, `${weight.count ?? 0} weigh-ins`) : null,
     feedbackDays ? tr(`피드백 ${feedbackDays}일`, `${feedbackDays} daily notes`) : null,
+    domains.goals ? tr(`목표 ${analysis.goals?.count ?? 0}개`, `${analysis.goals?.count ?? 0} goals`) : null,
   ].filter(Boolean);
 
   return `
@@ -545,6 +613,7 @@ export function renderGlanceView(input: GlanceInput): string {
           .join(" · ")}</p>
       </section>
       <div class="gl-tiles">${weightTile}${workoutTile}${dietTile}</div>
+      ${csvGoalsCard(analysis)}
       ${impactCard}
       ${commitmentsCard(review)}
       ${picksCard(review, input.adoptBusy)}

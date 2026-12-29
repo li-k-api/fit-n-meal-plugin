@@ -514,6 +514,70 @@ class AnalyzeCsvTest(unittest.TestCase):
         self.assertEqual(res["workout"]["method_breakdown"], {})
         self.assertEqual(res["workout"]["watch_analytics"]["watch_sessions"], 0)
 
+    def test_v2_html_dashboard_goals_ko_and_en(self) -> None:
+        from scripts import i18n
+
+        v2_csv = """# Fit&Meal 주간 데이터
+# 기간: 2026-11-30 ~ 2026-12-06
+# 생성일: 2026-12-29
+
+[목표]
+구분,항목,값,단위,시작일,목표일,비고
+체중,시작체중,69.4,kg,2026-12-02,2027-04-30,진행중
+체중,목표체중,71.5,kg,2026-12-02,2027-04-30,진행중
+운동,주간운동횟수,4,회/주,2026-11-30,,
+운동,주간운동시간,200,분/주,2026-11-30,,
+운동,주간볼륨,10000,kg/주,2026-11-30,,
+식단,일일목표끼니,3,끼/일,2026-11-30,,
+연속기록,최고식단연속,35,일,,,역대최고
+연속기록,최고운동주간연속,10,주,,,역대최고
+
+[운동]
+날짜,운동시간(분),운동후컨디션,운동명,세트순서,무게(kg),횟수,그립,단일운동,메모,슈퍼세트묶음,휴식목표(초),실제휴식(초),평균심박(bpm),최대심박(bpm),시작시각,종료시각,운동부위,운동방식,세션제목,워치측정
+2026-11-30,60,개운함,벤치 프레스,0,60,10,,N,,,,90,,,07:00,08:00,가슴,바벨,아침 가슴,Y
+
+[식단]
+날짜,식사시간,식사종류,식사방식,음식,포만감,식후상태,식단점수,단백질(1-5),식이섬유(1-5),정제탄수(1-5),유분·지방(1-5),나트륨(1-5)
+2026-11-30,08:30,아침,집밥,닭가슴살,적당함,편안함,3.5,4,2,2,2,2
+2026-11-30,12:30,점심,집밥,공기밥,적당함,편안함,3.2,3,2,3,2,2
+2026-11-30,15:00,간식,가공·간편식,견과류,가벼움,편안함,3.1,2,2,1,2,1
+
+[체중]
+날짜,체중(kg)
+2026-11-30,69.4
+2026-12-05,70.45
+"""
+        p = Path(self.tmp_dir.name) / "v2_html.csv"
+        p.write_text(v2_csv, encoding="utf-8")
+        try:
+            i18n.set_lang("ko")
+            res_ko = analyze_csv(p)
+            html_ko = render_html_dashboard(res_ko)
+            self.assertIn("class='card goals-card'", html_ko)
+            self.assertIn("목표 진행률 요약", html_ko)
+            self.assertIn("진행중", html_ko)
+            self.assertIn("본식", html_ko)
+            self.assertIn("최고 식단 연속", html_ko)
+            self.assertIn("35일", html_ko)
+            self.assertIn("10주", html_ko)
+
+            # Legacy CSV must omit the goals card
+            legacy_html = render_html_dashboard(analyze_csv(self.csv_path))
+            self.assertNotIn("class='card goals-card'", legacy_html)
+            self.assertNotIn("목표 진행률 요약", legacy_html)
+
+            i18n.set_lang("en")
+            res_en = analyze_csv(p)
+            html_en = render_html_dashboard(res_en)
+            self.assertIn("Goal progress summary", html_en)
+            self.assertIn("In progress", html_en)
+            self.assertIn("Main", html_en)
+            self.assertIn("Best meal streak", html_en)
+            self.assertIn("35 days", html_en)
+            self.assertIn("10 weeks", html_en)
+        finally:
+            i18n.set_lang("ko")
+
 
 if __name__ == "__main__":
     unittest.main()

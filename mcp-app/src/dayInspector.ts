@@ -80,25 +80,24 @@ export function renderDayInspector(analysis: Record<string, any>, selectedDate: 
       )
     : tr("체중 미측정", "Not weighed");
 
+  const fmtSessionTime = (s: SessionDetail) =>
+    s.start_time && s.end_time ? tr(`${s.start_time}~${s.end_time}`, `${s.start_time}–${s.end_time}`) : (s.start_time ?? "");
+
   const woHtml =
     sessions.length > 0
       ? sessions
-          .map(
-            (s) => `
-          <div class="inspector-subcard">
-            <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-              <strong>${esc(s.body_parts.map((bp) => codeLabel("body_part", bp)).join(" · "))}</strong>
-              <span class="mini-pill ${s.condition === "tired" ? "is-warn" : s.condition === "refreshed" ? "is-good" : ""}">${esc(codeLabel("condition", s.condition))}</span>
-            </div>
-            <div class="muted num" style="margin-top:4px;">
-              ${tr(
-                `${s.total_sets}세트 · ${fmtInt(s.total_volume_kg)}kg${s.duration_min ? ` · ${s.duration_min}분` : ""}${s.avg_rest_sec != null ? ` · 휴식 ${s.avg_rest_sec}초` : ""}`,
-                `${s.total_sets} sets · ${fmtInt(s.total_volume_kg)} kg${s.duration_min ? ` · ${s.duration_min} min` : ""}${s.avg_rest_sec != null ? ` · rest ${s.avg_rest_sec} s` : ""}`,
-              )}
-            </div>
-          </div>
-        `,
-          )
+          .map((s) => {
+            const partsText = s.body_parts.map((bp) => codeLabel("body_part", bp)).join(" · ");
+            const headLeft = s.session_title
+              ? `<span><strong>${esc(s.session_title)}</strong> <span class="muted">${esc(partsText)}</span></span>`
+              : `<strong>${esc(partsText)}</strong>`;
+            const watchPill = s.from_watch ? `<span class="mini-pill">${tr("워치", "Watch")}</span>` : "";
+            const timeStr = fmtSessionTime(s);
+            return `<div class="inspector-subcard"><div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">${headLeft}<span style="display:inline-flex;gap:4px;align-items:center;">${watchPill}<span class="mini-pill ${s.condition === "tired" ? "is-warn" : s.condition === "refreshed" ? "is-good" : ""}">${esc(codeLabel("condition", s.condition))}</span></span></div><div class="muted num" style="margin-top:4px;">${timeStr ? `${esc(timeStr)} · ` : ""}${tr(
+              `${s.total_sets}세트 · ${fmtInt(s.total_volume_kg)}kg${s.duration_min ? ` · ${s.duration_min}분` : ""}${s.avg_rest_sec != null ? ` · 휴식 ${s.avg_rest_sec}초` : ""}`,
+              `${s.total_sets} sets · ${fmtInt(s.total_volume_kg)} kg${s.duration_min ? ` · ${s.duration_min} min` : ""}${s.avg_rest_sec != null ? ` · rest ${s.avg_rest_sec} s` : ""}`,
+            )}</div></div>`;
+          })
           .join("")
       : `<p class="empty-inline">${tr("운동 휴식일", "Rest day")}</p>`;
 
@@ -168,10 +167,11 @@ export function renderDayInspector(analysis: Record<string, any>, selectedDate: 
     `- ${tr("운동", "Workout")}: ${
       sessions.length
         ? sessions
-            .map(
-              (s) =>
-                `${s.body_parts.map((bp) => codeLabel("body_part", bp)).join("+")} ${s.total_sets}${tr("세트", " sets")} ${fmtInt(s.total_volume_kg)}kg (${codeLabel("condition", s.condition)})`,
-            )
+            .map((s) => {
+              const t = fmtSessionTime(s);
+              const meta = [s.session_title ?? "", t, s.from_watch ? tr("워치", "Watch") : ""].filter(Boolean).join(", ");
+              return `${meta ? `[${meta}] ` : ""}${s.body_parts.map((bp) => codeLabel("body_part", bp)).join("+")} ${s.total_sets}${tr("세트", " sets")} ${fmtInt(s.total_volume_kg)}kg (${codeLabel("condition", s.condition)})`;
+            })
             .join(" / ")
         : tr("휴식", "Rest")
     }`,

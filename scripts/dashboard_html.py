@@ -90,6 +90,134 @@ def _svg_weight_chart(series: list[dict[str, Any]]) -> str:
     )
 
 
+def _fmt_dday(days: int) -> str:
+    if days > 0:
+        return f"D-{days}"
+    if days == 0:
+        return "D-Day"
+    return f"D+{abs(days)}"
+
+
+def _render_goals_card(goals: dict[str, Any] | None) -> str:
+    if not goals or not goals.get("count"):
+        return ""
+    esc = html.escape
+    t = i18n.tr
+    items: list[str] = []
+
+    def _bar(pct: float | None, good: bool) -> str:
+        if pct is None:
+            return ""
+        w = max(0.0, min(100.0, float(pct)))
+        cls = "bar-fill is-positive" if good else "bar-fill"
+        return f"<div class='bar-track'><div class='{cls}' style='width:{w:.1f}%'></div></div>"
+
+    gw = goals.get("weight")
+    if gw and (gw.get("target_kg") is not None or gw.get("start_kg") is not None):
+        status = gw.get("status") or ""
+        pill_cls = "status-pill is-good" if status == "achieved" else ("status-pill" if status == "missed" else "status-pill is-neutral")
+        pill = f"<span class='{pill_cls}'>{esc(i18n.label('goal_status', status))}</span>" if status else ""
+        start = f"{gw['start_kg']:.1f} → " if gw.get("start_kg") is not None else ""
+        cur = f"{gw['current_kg']:.1f}" if gw.get("current_kg") is not None else "-"
+        tgt = f"{gw['target_kg']:.1f}" if gw.get("target_kg") is not None else "-"
+        pct = gw.get("progress_pct")
+        pct_str = f" ({pct:.0f}%)" if pct is not None else ""
+        sub = ""
+        rem = gw.get("remaining_kg")
+        if rem is not None and gw.get("target_date") and gw.get("days_remaining") is not None:
+            sub = t("html.goals_weight_sub_date", rem=f"{rem:+.1f}", date=gw["target_date"], dday=_fmt_dday(int(gw["days_remaining"])))
+        elif rem is not None:
+            sub = t("html.goals_weight_sub_rem", rem=f"{rem:+.1f}")
+        items.append(
+            f"<div class='goal-item'>"
+            f"<div class='goal-head'><span>{esc(i18n.label('goal_metric', 'target_weight'))}</span>{pill}</div>"
+            f"<div class='goal-val num'>{esc(f'{start}{cur} / {tgt}kg{pct_str}')}</div>"
+            f"{_bar(pct, status == 'achieved')}"
+            + (f"<div class='goal-sub num'>{esc(sub)}</div>" if sub else "")
+            + "</div>"
+        )
+
+    gwo = goals.get("workout") or {}
+    for key, def_unit, is_int in (
+        ("weekly_sessions", "per_week", False),
+        ("weekly_duration_min", "min_per_week", False),
+        ("weekly_volume_kg", "kg_per_week", True),
+    ):
+        g = gwo.get(key)
+        if not g:
+            continue
+        met = bool(g.get("met"))
+        pill_cls = "status-pill is-good" if met else "status-pill is-neutral"
+        pill = f"<span class='{pill_cls}'>{esc(t('html.goals_met' if met else 'html.goals_in_progress'))}</span>"
+        unit = i18n.label("unit", g.get("unit") or def_unit)
+        def _fv(v: Any) -> str:
+            if v is None:
+                return "-"
+            return f"{int(round(float(v))):,}" if is_int else f"{float(v):.1f}"
+        pct = g.get("progress_pct")
+        pct_str = f" ({pct:.0f}%)" if pct is not None else ""
+        actual_txt = _fv(g.get("actual_per_week"))
+        target_txt = _fv(g.get("target"))
+        val_txt = f"{actual_txt} / {target_txt}{unit}{pct_str}"
+        items.append(
+            f"<div class='goal-item'>"
+            f"<div class='goal-head'><span>{esc(i18n.label('goal_metric', key))}</span>{pill}</div>"
+            f"<div class='goal-val num'>{esc(val_txt)}</div>"
+            f"{_bar(pct, met)}"
+            f"</div>"
+        )
+
+    gm = (goals.get("meal") or {}).get("daily_meals")
+    if gm:
+        met = bool(gm.get("met"))
+        pill_cls = "status-pill is-good" if met else "status-pill is-neutral"
+        pill = f"<span class='{pill_cls}'>{esc(t('html.goals_met' if met else 'html.goals_in_progress'))}</span>"
+        pct = gm.get("progress_pct")
+        val = t(
+            "html.goals_meal_val",
+            main=f"{gm['actual_main_meals_per_day']:.1f}" if gm.get("actual_main_meals_per_day") is not None else "-",
+            target=f"{float(gm['target']):g}",
+            pct=f"{pct:.0f}" if pct is not None else "-",
+        )
+        sub = t(
+            "html.goals_meal_sub",
+            hit=gm.get("days_meeting_target") or 0,
+            days=gm.get("meal_days") or 0,
+            rate=f"{gm['target_hit_rate_pct']:.0f}" if gm.get("target_hit_rate_pct") is not None else "0",
+            all=f"{gm['actual_avg_per_day']:.1f}" if gm.get("actual_avg_per_day") is not None else "-",
+        )
+        items.append(
+            f"<div class='goal-item'>"
+            f"<div class='goal-head'><span>{esc(i18n.label('goal_metric', 'daily_meals'))}</span>{pill}</div>"
+            f"<div class='goal-val num'>{esc(val)}</div>"
+            f"{_bar(pct, met)}"
+            f"<div class='goal-sub num'>{esc(sub)}</div>"
+            f"</div>"
+        )
+
+    streaks = goals.get("streaks") or {}
+    streak_pills: list[str] = []
+    best_lbl = i18n.label("goal_status", "all_time_best")
+    if streaks.get("best_meal_days") is not None:
+        streak_pills.append(
+            f"<span class='status-pill is-neutral num'>{esc(i18n.label('goal_metric', 'best_meal_streak'))} "
+            f"{esc(str(streaks['best_meal_days']) + i18n.label('unit', 'days'))} · {esc(best_lbl)}</span>"
+        )
+    if streaks.get("best_workout_weeks") is not None:
+        streak_pills.append(
+            f"<span class='status-pill is-neutral num'>{esc(i18n.label('goal_metric', 'best_workout_week_streak'))} "
+            f"{esc(str(streaks['best_workout_weeks']) + i18n.label('unit', 'weeks'))} · {esc(best_lbl)}</span>"
+        )
+
+    streak_html = (
+        f"<div class='streak-strip'><span class='muted'>{esc(t('html.goals_streaks'))}</span>{''.join(streak_pills)}</div>"
+        if streak_pills
+        else ""
+    )
+    grid_html = f"<div class='goals-grid'>{''.join(items)}</div>" if items else ""
+    return f"<div class='card goals-card'><h2>{esc(t('html.goals_title'))}</h2>{grid_html}{streak_html}</div>"
+
+
 def render_html_dashboard(analysis: dict[str, Any]) -> str:
     meta = analysis["metadata"]
     workout = analysis["workout"]
@@ -219,6 +347,9 @@ def render_html_dashboard(analysis: dict[str, Any]) -> str:
       --state-attention: light-dark(#b04a00, #f59e0b);
       --state-attention-tint: light-dark(#fef1da, #352b20);
       --state-attention-border: light-dark(#f5c98a, #6d4d1a);
+      --state-positive: light-dark(#15803d, #4ade80);
+      --state-positive-tint: light-dark(#ecfdf3, #112a1d);
+      --state-positive-border: light-dark(#86efac, #1f5c3a);
       --shadow-card: light-dark(0 2px 10px rgba(15, 23, 42, 0.04), none);
       --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
     }}
@@ -245,8 +376,18 @@ def render_html_dashboard(analysis: dict[str, Any]) -> str:
     .bar-track {{ background:var(--track); height:9px; border-radius:999px; overflow:hidden; min-width:80px; }}
     .bar-fill {{ background:var(--brand-grad); height:100%; border-radius:999px; }}
     .bar-fill.is-attention {{ background:var(--state-attention); }}
+    .bar-fill.is-positive {{ background:var(--state-positive); }}
     .bar-val {{ display:inline-flex; align-items:center; gap:6px; justify-content:flex-end; color:var(--muted); font-size:0.84rem; white-space:nowrap; }}
     .status-pill {{ padding:1px 6px; border-radius:999px; border:1px solid var(--state-attention-border); background:var(--state-attention-tint); color:var(--state-attention); font-size:0.72rem; font-weight:700; }}
+    .status-pill.is-good {{ border-color:var(--state-positive-border); background:var(--state-positive-tint); color:var(--state-positive); }}
+    .status-pill.is-neutral {{ border-color:var(--border); background:var(--subtle); color:var(--muted); }}
+    .goals-card {{ margin-bottom:16px; }}
+    .goals-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px 18px; }}
+    .goal-item {{ display:flex; flex-direction:column; gap:5px; }}
+    .goal-head {{ display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:0.84rem; font-weight:600; color:var(--muted); }}
+    .goal-val {{ font-size:0.94rem; font-weight:700; }}
+    .goal-sub {{ font-size:0.78rem; color:var(--muted); }}
+    .streak-strip {{ display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:12px; padding-top:10px; border-top:1px solid var(--border); }}
     .chart-svg {{ width:100%; height:auto; display:block; }}
     .fb-item {{ border:1px solid var(--border); padding:11px 13px; margin:10px 0; background:var(--subtle); border-radius:12px; }}
     .fb-head {{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:4px; }}
@@ -267,6 +408,8 @@ def render_html_dashboard(analysis: dict[str, Any]) -> str:
       <div class="card"><div class="kpi-label"><span class="dot diet"></span>{esc(t('html.kpi_meal'))}</div><div class="kpi-val num">{overall_meal.get('avg_score', '-')} / 5.0</div><div class="muted num">{esc(t('html.kpi_meal_sub', n=overall_meal['meal_count'], late=overall_meal['late_night_count']))}</div></div>
       <div class="card"><div class="kpi-label"><span class="dot weight"></span>{esc(t('html.kpi_weight'))}</div><div class="kpi-val num">{weight.get('latest_kg', '-')} kg <span class="muted">({delta_str})</span></div><div class="muted num">{esc(t('html.kpi_weight_sub', ma=weight.get('latest_ma7_kg', '-'), lo=weight.get('min_kg', '-'), hi=weight.get('max_kg', '-')))}</div></div>
     </div>
+
+    {_render_goals_card(analysis.get('goals'))}
 
     <div class="card warn-box">
       <h2>{esc(t('html.hygiene'))}</h2>

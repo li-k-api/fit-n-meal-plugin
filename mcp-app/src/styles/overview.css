@@ -596,3 +596,81 @@
     grid-row: 2;
   }
 }
+
+/* CSV [목표] progress summary card */
+.gl-goals-grid {
+  display: grid;
+  gap: 10px 16px;
+  margin-top: 10px;
+  grid-template-columns: 1fr;
+}
+
+@container (min-width: 680px) {
+  .gl-goals-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.gl-goal-item {
+  display: grid;
+  gap: 4px;
+}
+
+.gl-goal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.gl-goal-val {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.gl-goal-meta {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.gl-prog {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-track);
+  --gl-prog-fill: var(--accent-fill);
+}
+
+.gl-prog.is-good {
+  --gl-prog-fill: var(--state-positive);
+}
+
+.gl-prog::-webkit-progress-bar {
+  background: transparent;
+}
+
+.gl-prog::-webkit-progress-value {
+  background: var(--gl-prog-fill);
+  border-radius: 999px;
+}
+
+.gl-prog::-moz-progress-bar {
+  background: var(--gl-prog-fill);
+  border-radius: 999px;
+}
+
+.gl-streaks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule-hairline);
+}

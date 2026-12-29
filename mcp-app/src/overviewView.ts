@@ -43,7 +43,7 @@ import {
   buildWorkoutStory,
   type ViewStoryBundle,
 } from "./insightsEngine";
-import { dailyMetricTrendHtml, focusBodyParts, goalNutrients, goalPrompt } from "./profileGoals";
+import { dailyMetricTrendHtml, effectiveWeeklySessions, focusBodyParts, goalNutrients, goalPrompt } from "./profileGoals";
 import { renderEmptyHero } from "./shell";
 import {
   activeBriefing,
@@ -79,7 +79,7 @@ function renderHygieneBanner(
   `;
 }
 
-function renderDomainCoverage(analysis: Record<string, any>): string {
+export function renderDomainCoverage(analysis: Record<string, any>): string {
   const domains = analysis.available_domains ?? {
     workout: (analysis.workout?.total_clean_sessions ?? 0) > 0,
     meal: (analysis.meal?.overall?.meal_count ?? 0) > 0,
@@ -87,6 +87,7 @@ function renderDomainCoverage(analysis: Record<string, any>): string {
     feedback: ((analysis.timeline ?? []) as TimelineEntry[]).some((t) => Boolean(t.feedback)),
     activity: ((analysis.activity?.count ?? analysis.steps?.count ?? 0) as number) > 0,
     sleep: (analysis.sleep?.count ?? 0) > 0,
+    goals: (analysis.goals?.count ?? 0) > 0,
   };
 
   const items: Array<{ key: string; label: string; active: boolean; futureHint?: string }> = [
@@ -102,6 +103,7 @@ function renderDomainCoverage(analysis: Record<string, any>): string {
     },
     // Sleep is shown only as a brief number when the CSV has it; no "기록하세요" nudge (exercise + diet focus).
     ...(domains.sleep ? [{ key: "sleep", label: tr("수면", "Sleep"), active: true }] : []),
+    ...(domains.goals ? [{ key: "goals", label: tr("목표", "Goals"), active: true }] : []),
   ];
 
   const pillsHtml = items
@@ -343,15 +345,16 @@ function renderWorkoutView(analysis: Record<string, any>): string {
         range,
       )
     : [];
-  const target = typeof profile?.training?.days_per_week === "number" ? (profile.training.days_per_week as number) : null;
+  const wkGoal = effectiveWeeklySessions(profile, analysis);
+  const target = wkGoal?.value ?? null;
 
   const frequencyHtml = renderDetailSection({
     id: "wo-step-1",
     kicker: tr("운동 · 1", "Workout · 1"),
     question: tr("일주일에 몇 번 했고, 목표를 채웠나?", "How many times a week, and did you hit your target?"),
-    controlsHtml: target ? "" : `<span class="stat-goal">${goalPrompt("training", tr("주당 목표 횟수 입력", "Set a weekly target"))}</span>`,
-    bodyHtml: renderWeeklySessionsChart(weeks, target),
-    ...explainFields(resolveExplain("workout", "frequency", explainWorkoutFrequency(wo, profile, weeks))),
+    controlsHtml: wkGoal ? "" : `<span class="stat-goal">${goalPrompt("training", tr("주당 목표 횟수 입력", "Set a weekly target"))}</span>`,
+    bodyHtml: renderWeeklySessionsChart(weeks, target, wkGoal?.source ?? "profile"),
+    ...explainFields(resolveExplain("workout", "frequency", explainWorkoutFrequency(wo, profile, weeks, analysis.goals))),
   });
 
   const splitControls = `

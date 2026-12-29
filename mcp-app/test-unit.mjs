@@ -24,7 +24,12 @@ export {
   rankNutrientsByWeakness,
 } from ${abs("mcp-app/src/nutrients.ts")};
 export { renderGlanceView } from ${abs("mcp-app/src/glanceView.ts")};
-export { explainNutrients, explainFatigue } from ${abs("mcp-app/src/detailView.ts")};
+export { explainNutrients, explainFatigue, explainBodyBalance, explainWorkoutFrequency, explainTimeline, renderWeeklySessionsChart } from ${abs("mcp-app/src/detailView.ts")};
+export { renderDomainCoverage } from ${abs("mcp-app/src/overviewView.ts")};
+export { renderDayInspector } from ${abs("mcp-app/src/dayInspector.ts")};
+export { renderFatigueRestChart } from ${abs("mcp-app/src/charts/workoutAnalytics.ts")};
+export { renderMasterTimeline } from ${abs("mcp-app/src/charts/masterTimeline.ts")};
+export { renderExerciseExplorer } from ${abs("mcp-app/src/charts/exerciseProgression.ts")};
 export { renderDietBalanceOverview } from ${abs("mcp-app/src/charts/dietOverview.ts")};
 export { renderNutrientHeatmap } from ${abs("mcp-app/src/charts/nutrientHeatmap.ts")};
 export { fmtNum, fmtInt, fmtSigned, fmtHour, FLAG_LABELS, tooltipAttr } from ${abs("mcp-app/src/charts/shared.ts")};
@@ -40,7 +45,7 @@ export {
   sectionOfPath,
   firstErrorSelector,
 } from ${abs("mcp-app/src/profileForm.ts")};
-export { focusBodyParts, goalNutrients, goalPrompt, goalTag, dailyMetricTrendHtml } from ${abs("mcp-app/src/profileGoals.ts")};
+export { focusBodyParts, goalNutrients, goalPrompt, goalTag, dailyMetricTrendHtml, effectiveTargetWeight, effectiveWeeklySessions, fmtWeightRange, isWeightTargetMet } from ${abs("mcp-app/src/profileGoals.ts")};
 export { esc, periodRange, nextMonth, addDaysIso, shortPeriod, TRIGGER_LABELS } from ${abs("mcp-app/src/utils.ts")};
 export { renderMarkdown } from ${abs("mcp-app/src/markdown.ts")};
 export { buildBriefingPrompt, buildAnalysisPrompt, buildFollowUpPrompt } from ${abs("mcp-app/src/prompts.ts")};
@@ -55,12 +60,24 @@ try {
     bundle: true,
     platform: "node",
     format: "esm",
+    loader: { ".png": "dataurl" },
     banner: {
       js: 'import { createRequire as __createRequire } from "node:module"; const require = __createRequire(import.meta.url);',
     },
     outfile: outPath,
     logLevel: "silent",
   });
+  if (typeof globalThis.document === "undefined") {
+    const noopEl = { className: "", textContent: "", setAttribute() {}, appendChild() {}, innerHTML: "" };
+    globalThis.document = {
+      documentElement: { lang: "ko" },
+      body: { appendChild() {} },
+      createElement: () => ({ ...noopEl }),
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    };
+  }
   const m = await import(pathToFileURL(outPath).href);
 
   // 1. Unified 5-nutrient evaluation rules across boundaries & views
@@ -511,6 +528,235 @@ try {
   const enAnalysis = m.buildAnalysisPrompt();
   assert.ok(enAnalysis.includes("fitnmeal-trainer") && !enAnalysis.includes("Monthly review:"));
   assert.match(m.buildFollowUpPrompt({ title: "Nov review", contextSnippet: "sum" }, "Why?"), /Earlier analysis: Nov review/);
+
+  // 7. Issue #7: v2 CSV [목표], workout extended columns, goal fallback, custom body_part sort, prompts
+  m.setLocale("ko");
+  assert.equal(m.codeLabel("workout_method", "machine"), "머신");
+  assert.equal(m.codeLabel("workout_method", "ez_bar"), "이지바");
+  assert.equal(m.codeLabel("goal_status", "in_progress"), "진행중");
+  assert.equal(m.codeLabel("goal_status", "all_time_best"), "역대최고");
+  assert.equal(m.unitText("min_per_week"), "분/주");
+  assert.equal(m.unitText("kg_per_week"), "kg/주");
+  assert.equal(m.unitText("meals_per_day"), "끼/일");
+  assert.equal(m.unitText("days"), "일");
+  assert.equal(m.unitText("weeks"), "주");
+  assert.ok(koBrief.includes("analysis.goals") && koBrief.includes("workout.time_of_day") && koBrief.includes("method_breakdown") && koBrief.includes("workout_timing_context"));
+
+  m.setLocale("en");
+  assert.equal(m.codeLabel("workout_method", "ez_bar"), "EZ bar");
+  assert.equal(m.codeLabel("goal_status", "in_progress"), "In progress");
+  assert.equal(m.codeLabel("goal_status", "all_time_best"), "All-time best");
+  assert.equal(m.unitText("min_per_week"), " min/wk");
+  assert.equal(m.unitText("kg_per_week"), " kg/wk");
+  assert.equal(m.unitText("meals_per_day"), " meals/day");
+  assert.equal(m.unitText("days"), " days");
+  assert.equal(m.unitText("weeks"), " weeks");
+  assert.ok(enBrief.includes("analysis.goals") && enBrief.includes("workout.time_of_day") && enBrief.includes("method_breakdown") && enBrief.includes("workout_timing_context"));
+
+  // Goal priority: profile overrides CSV; CSV weight only falls back when status === "in_progress"
+  m.setLocale("ko");
+  const v2Goals = {
+    count: 8,
+    weight: {
+      start_kg: 69.4,
+      current_kg: 70.45,
+      target_kg: 71.5,
+      direction: "gain",
+      remaining_kg: 1.05,
+      progress_pct: 50.0,
+      target_date: "2027-04-30",
+      days_remaining: 120,
+      required_kg_per_week: 0.06,
+      status: "in_progress",
+    },
+    workout: {
+      weekly_sessions: { target: 4, actual_per_week: 4.0, progress_pct: 100.0, met: true, unit: "per_week" },
+      weekly_duration_min: { target: 200, actual_per_week: 214.0, progress_pct: 107.0, met: true, unit: "min_per_week" },
+      weekly_volume_kg: { target: 10000, actual_per_week: 8500, progress_pct: 85.0, met: false, unit: "kg_per_week" },
+    },
+    meal: {
+      daily_meals: {
+        target: 3,
+        basis: "main_meals",
+        actual_main_meals_per_day: 2.5,
+        actual_avg_per_day: 3.0,
+        meal_days: 2,
+        days_meeting_target: 1,
+        target_hit_rate_pct: 50.0,
+        progress_pct: 83.3,
+        met: false,
+        unit: "meals_per_day",
+      },
+    },
+    streaks: { best_meal_days: 35, best_workout_weeks: 10 },
+  };
+  assert.deepEqual(m.effectiveTargetWeight({}, { goals: v2Goals }), { range: [71.5, 71.5], source: "csv" });
+  assert.deepEqual(
+    m.effectiveTargetWeight({ body: { target_weight_kg: [68, 70] } }, { goals: v2Goals }),
+    { range: [68, 70], source: "profile" },
+  );
+  assert.equal(
+    m.effectiveTargetWeight({}, { goals: { ...v2Goals, weight: { ...v2Goals.weight, status: "ended" } } }),
+    null,
+  );
+  assert.equal(
+    m.effectiveTargetWeight({}, { goals: { ...v2Goals, weight: { ...v2Goals.weight, status: "achieved" } } }),
+    null,
+  );
+  assert.deepEqual(m.effectiveWeeklySessions({}, { goals: v2Goals }), { value: 4, source: "csv" });
+  assert.deepEqual(m.effectiveWeeklySessions({ training: { days_per_week: 5 } }, { goals: v2Goals }), { value: 5, source: "profile" });
+  assert.equal(m.fmtWeightRange([71.5, 71.5]), "71.5kg");
+  assert.equal(m.fmtWeightRange([68, 71]), "68~71kg");
+  assert.equal(m.isWeightTargetMet(71.5, 71.5, "gain"), true);
+  assert.equal(m.isWeightTargetMet(70.5, 71.5, "gain"), false);
+  assert.equal(m.isWeightTargetMet(69.0, 70.0, "loss"), true);
+
+  // Glance view: v2 CSV goals card + fallbacks + legacy CSV without goals card
+  const v2Analysis = {
+    available_domains: { workout: true, meal: true, weight: true, goals: true },
+    goals: v2Goals,
+    weight: {
+      count: 3,
+      latest_kg: 70.45,
+      latest_ma7_kg: 70.1,
+      net_change_kg: 1.05,
+      min_kg: 69.4,
+      max_kg: 70.45,
+      series: [
+        { date: "2026-11-30", weight_kg: 69.4, ma7_kg: 69.4 },
+        { date: "2026-12-05", weight_kg: 70.45, ma7_kg: 70.1 },
+      ],
+    },
+    workout: {
+      total_clean_sessions: 4,
+      avg_sessions_per_week: 4.0,
+      avg_sets_per_session: 12,
+      avg_valid_duration_min: 53,
+      body_parts: { chest: { set_share_pct: 50, days: 2 }, "재활": { set_share_pct: 10, days: 1 }, back: { set_share_pct: 40, days: 2 } },
+      sessions_detail: [
+        {
+          date: "2026-11-30",
+          duration_min: 44,
+          condition: "refreshed",
+          total_sets: 12,
+          total_volume_kg: 5200,
+          avg_rest_sec: 75,
+          body_parts: ["arms"],
+          body_part_sets: { arms: 12 },
+          primary_body_part: "arms",
+          start_time: "07:07",
+          end_time: "07:52",
+          session_title: "아침 팔",
+          from_watch: true,
+        },
+      ],
+      exercise_series: {
+        "머신 시티드 딥스": {
+          body_part: "arms",
+          method: "machine",
+          total_sets: 4,
+          sessions: 2,
+          max_weight_kg: 40,
+          best_est_1rm_kg: 53.3,
+          trend_pct: 5.0,
+          points: [
+            { date: "2026-11-30", max_weight_kg: 40, best_est_1rm_kg: 50, total_volume_kg: 1600, sets: 4, avg_rest_sec: 60 },
+          ],
+          latest_sets: [{ weight_kg: 40, reps: 10, rest_sec: 60 }],
+        },
+      },
+    },
+    meal: fairMeal,
+    timeline: [
+      {
+        date: "2026-11-30",
+        weight: { date: "2026-11-30", weight_kg: 69.4, ma7_kg: 69.4, delta_kg: null },
+        workout: {
+          sessions: 1,
+          body_parts: ["arms"],
+          total_sets: 12,
+          total_volume_kg: 5200,
+          conditions: ["refreshed"],
+          start_time: "07:07",
+          end_time: "07:52",
+          session_titles: ["아침 팔"],
+          from_watch: true,
+        },
+        meal: { meal_count: 3, avg_score: 3.3, had_late_night: false, trigger_tags: [] },
+      },
+    ],
+  };
+  const v2Glance = m.renderGlanceView({ analysis: v2Analysis, review: null, profile: {}, period: "2026-11-30 ~ 2026-12-06" });
+  assert.ok(v2Glance.includes('data-card="csv-goals"'), "v2 renders csv goals card");
+  assert.ok(v2Glance.includes("71.5kg") && !v2Glance.includes("71.5–71.5"), "single target weight displays cleanly");
+  assert.ok(v2Glance.includes("본식 2.5 / 목표 3끼") && v2Glance.includes("전체 평균 3끼/일"), "main meals primary, total avg secondary");
+  assert.ok(v2Glance.includes("최고 식단 연속 35일") && v2Glance.includes("최고 운동 주간 연속 10주") && v2Glance.includes("역대최고"));
+  assert.ok(v2Glance.includes("목표 8개"), "data line shows goal count");
+  assert.ok(!v2Glance.includes('data-goto-profile="body"') && !v2Glance.includes('data-goto-profile="training"'), "CSV fallback suppresses empty profile prompts");
+  assert.ok(v2Glance.includes('value="100.0"'), "progress bar clamps >100% value to 100");
+  assert.ok(v2Glance.includes("(107%)"), "actual >100% percentage still printed");
+
+  const legacyGlance = m.renderGlanceView({
+    analysis: { available_domains: { meal: true, goals: false }, goals: { count: 0 }, meal: fairMeal },
+    review: null,
+    profile: {},
+    period: "2026-11-01 ~ 2026-11-05",
+  });
+  assert.ok(!legacyGlance.includes('data-card="csv-goals"'), "legacy CSV omits csv goals card");
+
+  // detailView: custom body_part sorted last; CSV goal fallback in frequency chart, explain, and timeline
+  const balExplain = m.explainBodyBalance(v2Analysis.workout, {});
+  assert.ok(balExplain.what.indexOf("등") < balExplain.what.indexOf("가슴"));
+  assert.ok(balExplain.what.indexOf("가슴") < balExplain.what.indexOf("재활"), "custom body part sorted after standard parts");
+  const freqExplain = m.explainWorkoutFrequency(v2Analysis.workout, {}, [], v2Goals);
+  assert.ok(freqExplain.why.includes("CSV 목표 주 4회"));
+  const wkChartCsv = m.renderWeeklySessionsChart([{ label: "1주차", count: 4, days: 7 }], 4, "csv");
+  assert.ok(wkChartCsv.includes("세로선: CSV 목표 주 4회"));
+  const tlExplain = m.explainTimeline(v2Analysis, {});
+  assert.ok(tlExplain.why.includes("CSV 목표 71.5kg"));
+
+  // overviewView: domain coverage pill for goals only when available_domains.goals === true
+  assert.ok(m.renderDomainCoverage(v2Analysis).includes(">목표<"));
+  assert.ok(!m.renderDomainCoverage({ available_domains: { weight: true, goals: false }, goals: { count: 0 } }).includes(">목표<"));
+
+  // dayInspector, workoutAnalytics, masterTimeline, exerciseProgression: v2 metadata & legacy compat
+  const inspHtml = m.renderDayInspector(v2Analysis, "2026-11-30");
+  assert.ok(inspHtml.includes("아침 팔") && inspHtml.includes("07:07~07:52") && inspHtml.includes(">워치<"));
+  const fatigueHtml = m.renderFatigueRestChart(v2Analysis.workout);
+  assert.ok(fatigueHtml.includes("아침 팔") && fatigueHtml.includes("07:07~07:52") && fatigueHtml.includes("워치 측정"));
+  const tlHtml = m.renderMasterTimeline(v2Analysis.timeline, null);
+  assert.ok(tlHtml.includes("07:07~07:52") && tlHtml.includes("아침 팔") && tlHtml.includes("워치"));
+  const exHtml = m.renderExerciseExplorer(v2Analysis.workout, "all", null, false, null);
+  assert.ok(exHtml.includes("머신"), "exercise list shows workout_method label");
+
+  const legacyAnalysis = {
+    workout: {
+      sessions_detail: [
+        {
+          date: "2026-11-02",
+          duration_min: 60,
+          condition: "refreshed",
+          total_sets: 10,
+          total_volume_kg: 4000,
+          avg_rest_sec: 80,
+          body_parts: ["chest"],
+          body_part_sets: { chest: 10 },
+          primary_body_part: "chest",
+        },
+      ],
+    },
+    meal: { meal_events: [] },
+    timeline: [
+      {
+        date: "2026-11-02",
+        workout: { sessions: 1, body_parts: ["chest"], total_sets: 10, total_volume_kg: 4000, conditions: ["refreshed"] },
+      },
+    ],
+  };
+  const legacyInsp = m.renderDayInspector(legacyAnalysis, "2026-11-02");
+  assert.ok(legacyInsp.includes("가슴") && !legacyInsp.includes(">워치<"));
+  const legacyFatigue = m.renderFatigueRestChart(legacyAnalysis.workout);
+  assert.ok(legacyFatigue.includes("2026-11-02 · 가슴") && !legacyFatigue.includes("워치 측정"));
 
   console.log("Frontend unit test PASSED (all assertions green)");
 } finally {
