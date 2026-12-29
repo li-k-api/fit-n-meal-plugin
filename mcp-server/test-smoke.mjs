@@ -108,12 +108,13 @@ try {
   });
   assert.ok(!loadRes.isError, "fitnmeal_load_csv should succeed");
   assert.equal(loadRes.structuredContent.activeDataset.filename, "smoke_test.csv");
-  assert.equal(loadRes.structuredContent.analysis.schema_version, 5);
+  assert.equal(loadRes.structuredContent.analysis.schema_version, 6);
   assert.equal(loadRes.structuredContent.analysis.lang, "ko");
   assert.equal(loadRes.structuredContent.analysis.workout.condition_breakdown.tired.sessions, 1);
   assert.ok(loadRes.structuredContent.analysis.available_domains, "available_domains must be present");
   assert.equal(loadRes.structuredContent.analysis.available_domains.activity, true);
   assert.equal(loadRes.structuredContent.analysis.available_domains.sleep, false);
+  assert.equal(loadRes.structuredContent.analysis.available_domains.goals, false);
   assert.equal(loadRes.structuredContent.analysis.activity.avg_steps, 11500);
   assert.equal(loadRes.structuredContent.analysis.workout.total_clean_sessions, 4);
   assert.equal(loadRes.structuredContent.analysis.workout.sessions_detail.length, 4);
@@ -121,6 +122,30 @@ try {
   assert.ok(loadRes.structuredContent.analysis.correlations, "correlations must be present");
 
   const dsId = loadRes.structuredContent.activeDataset.id;
+
+  // Load v2 CSV with [목표] section and 21-column [운동] table
+  const v2Csv = `# Fit&Meal 주간 데이터
+# 기간: 2026-11-30 ~ 2026-12-06
+# 생성일: 2026-12-29
+
+[목표]
+구분,항목,값,단위,시작일,목표일,비고
+운동,주간운동횟수,4,회/주,2026-11-30,,
+
+[운동]
+날짜,운동시간(분),운동후컨디션,운동명,세트순서,무게(kg),횟수,그립,단일운동,메모,슈퍼세트묶음,휴식목표(초),실제휴식(초),평균심박(bpm),최대심박(bpm),시작시각,종료시각,운동부위,운동방식,세션제목,워치측정
+2026-11-30,44,개운함,머신 시티드 딥스,0,40,10,,N,,,,60,,,07:07,07:52,삼두,머신,팔 데이,Y
+`;
+  const v2Res = await rpc("tools/call", {
+    name: "fitnmeal_load_csv",
+    arguments: { filename: "v2_smoke.csv", csvText: v2Csv },
+  });
+  assert.ok(!v2Res.isError, "v2 fitnmeal_load_csv should succeed");
+  assert.equal(v2Res.structuredContent.analysis.available_domains.goals, true);
+  assert.equal(v2Res.structuredContent.analysis.goals.workout.weekly_sessions.target, 4);
+  assert.equal(v2Res.structuredContent.analysis.workout.watch_analytics.watch_session_pct, 100);
+  await rpc("tools/call", { name: "fitnmeal_delete_dataset", arguments: { datasetId: v2Res.structuredContent.activeDataset.id } });
+  await rpc("tools/call", { name: "fitnmeal_select_dataset", arguments: { datasetId: dsId } });
 
   // Test prefs persistence (briefingModel / briefingEffort + autoAiBriefing)
   const prefRes = await rpc("tools/call", {

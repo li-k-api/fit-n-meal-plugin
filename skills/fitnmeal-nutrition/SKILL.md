@@ -25,6 +25,7 @@ description: Fit&Meal 월간 CSV의 식단([식단])과 일일피드백([일일�
 3. **영양 & 컨디션 분석 항목**
    - **5대 지표 병목 진단**: `meal.overall.nutrients`(단백질, 식이섬유, 정제탄수, 유분·지방, 나트륨)에서 가장 개선 여지가 큰 1~2개 지표를 특정합니다.
    - **평일 vs 주말 & 시간대 패턴**: `meal.weekday_vs_weekend`, `meal.by_meal_type`, `meal.snack_latenight_hours`를 통해 아침 루틴, 간식 피크 시간대, 야식 빈도를 분석합니다.
+   - **목표 끼니 · 연속 기록 · 운동 시간대 연계**: `analysis.goals.meal.daily_meals`(주 기준은 본식 아침·점심·저녁, 전체 식사 기록 평균도 병기), `analysis.goals.streaks.best_meal_days`(역대 최고 식단 연속 기록), `correlations.workout_timing_context`(공복 운동 비율, 운동 전 마지막 식사 및 종료 후 첫 식사 간격)가 있으면 함께 짚어줍니다.
    - **원재료 태그 × 일일피드백 지연 반응(D-1 / D-2)**: `timeline` 중 `feedback_flags`(`skin_atopic`, `immune_illness`, `sleep_fatigue`, `stress`)가 잡힌 날짜의 `delayed_context.d_minus_1` 및 `d_minus_2` 식단 태그(`refined_carb_flour`, `dairy`, `spicy_high_sodium`, `fried_processed`, `alcohol`, `caffeine`)와 야식 여부를 연결해 가설을 도출합니다.
    - **피부 증상이 최근 잠잠한 경우**: 기존 기록에서 수면 부족·스트레스·고부하 야식이 겹쳤을 때 나타난 면역 저하 시그널(예: 피로, 입술 부르틈, 감기)과 예방 포인트를 연결합니다.
 4. **실행 제안 & 피드백 작성 코칭**

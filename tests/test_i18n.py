@@ -104,9 +104,17 @@ class LanguageSwitchTest(unittest.TestCase):
         self.assertEqual(mr.commitment_title(spec, {"op": "<=", "value": 2.0}), "Late-night snacks per week: at most 2")
         body = mr.resolve_metric("workout.body_part_sets:shoulder")
         self.assertEqual(mr.commitment_title(body, {"op": ">=", "value": 12.0}), "Weekly shoulder sets: at least 12 sets")
+        self.assertEqual(i18n.label("workout_method", "barbell"), "Barbell")
+        self.assertEqual(i18n.label("goal_status", "in_progress"), "In progress")
+        self.assertEqual(i18n.label("goal_metric", "weekly_volume_kg"), "Weekly volume")
+        self.assertEqual(i18n.label("unit", "meals_per_day"), " meals/day")
         i18n.set_lang("ko")  # labels are resolved in the language current at the time
         spec = mr.resolve_metric("meal.late_night_per_week")
         self.assertEqual(mr.commitment_title(spec, {"op": "<=", "value": 2.0}), "주당 야식 횟수 2회 이하")
+        self.assertEqual(i18n.label("workout_method", "barbell"), "바벨")
+        self.assertEqual(i18n.label("goal_status", "in_progress"), "진행중")
+        self.assertEqual(i18n.label("goal_metric", "weekly_volume_kg"), "주간 볼륨")
+        self.assertEqual(i18n.label("unit", "meals_per_day"), "끼/일")
 
     def test_auto_detects_the_locale(self) -> None:
         import os

@@ -36,6 +36,7 @@ SOURCE_FORMAT = "fitnmeal_csv"
 # Canonical domain → section names, in order of preference: when a file has several of them, the
 # first one with rows is used (older exports named the activity table [걸음수] or [활동]).
 SECTIONS: dict[str, tuple[str, ...]] = {
+    "goal": ("목표",),
     "workout": ("운동",),
     "meal": ("식단",),
     "weight": ("체중",),
@@ -63,6 +64,21 @@ WORKOUT_COLUMNS: dict[str, tuple[str, ...]] = {
     "unilateral": ("단일운동",),  # "Y" / "N"
     "rest_target_sec": ("휴식목표(초)",),
     "rest_actual_sec": ("실제휴식(초)",),
+    "start_time": ("시작시각",),
+    "end_time": ("종료시각",),
+    "body_part": ("운동부위",),
+    "method": ("운동방식",),
+    "session_title": ("세션제목",),
+    "from_watch": ("워치측정",),  # "Y" / "N"
+}
+GOAL_COLUMNS: dict[str, tuple[str, ...]] = {
+    "category": ("구분",),
+    "metric": ("항목",),
+    "value": ("값",),
+    "unit": ("단위",),
+    "start_date": ("시작일",),
+    "target_date": ("목표일",),
+    "note": ("비고",),
 }
 MEAL_COLUMNS: dict[str, tuple[str, ...]] = {
     "date": ("날짜",),
@@ -110,6 +126,7 @@ SLEEP_COLUMNS: dict[str, tuple[str, ...]] = {
 def parse_sections(raw_text: str) -> tuple[dict[str, str], dict[str, list[dict[str, str]]]]:
     """Splits the export into header metadata and rows per section name, keeping multiline quoted
     fields intact. Rows whose cells are all empty are dropped; keys and values are stripped."""
+    raw_text = raw_text.lstrip("\ufeff")
     metadata: dict[str, str] = {}
     section_buffers: dict[str, list[str]] = defaultdict(list)
     current_section: str | None = None
@@ -163,6 +180,66 @@ MEAL_STYLE_WORDS = {
 }
 SATIETY_WORDS = {"가벼움": "light", "적당함": "moderate", "배부름": "full"}
 POST_STATE_WORDS = {"편안함": "comfortable", "더부룩함": "bloated", "졸림": "sleepy"}
+BODY_PART_WORDS = {
+    "가슴": "chest",
+    "등": "back",
+    "하체": "legs",
+    "둔근": "legs",
+    "엉덩이": "legs",
+    "팔": "arms",
+    "이두": "arms",
+    "삼두": "arms",
+    "전완": "arms",
+    "어깨": "shoulder",
+    "코어": "core",
+    "복근": "core",
+    "기타": "other",
+}
+WORKOUT_METHOD_WORDS = {
+    "바벨": "barbell",
+    "덤벨": "dumbbell",
+    "머신": "machine",
+    "케이블": "cable",
+    "맨몸": "bodyweight",
+    "스미스": "smith",
+    "스미스머신": "smith",
+    "케틀벨": "kettlebell",
+    "밴드": "band",
+    "이지바": "ez_bar",
+    "기타": "other",
+}
+GOAL_CATEGORY_WORDS = {
+    "체중": "weight",
+    "운동": "workout",
+    "식단": "meal",
+    "연속기록": "streak",
+}
+GOAL_METRIC_WORDS = {
+    "시작체중": "start_weight",
+    "목표체중": "target_weight",
+    "주간운동횟수": "weekly_sessions",
+    "주간운동시간": "weekly_duration_min",
+    "주간볼륨": "weekly_volume_kg",
+    "일일목표끼니": "daily_meals",
+    "최고식단연속": "best_meal_streak",
+    "최고운동주간연속": "best_workout_week_streak",
+}
+GOAL_UNIT_WORDS = {
+    "kg": "kg",
+    "회/주": "per_week",
+    "분/주": "min_per_week",
+    "kg/주": "kg_per_week",
+    "끼/일": "meals_per_day",
+    "일": "days",
+    "주": "weeks",
+}
+GOAL_NOTE_WORDS = {
+    "진행중": "in_progress",
+    "달성": "achieved",
+    "종료": "ended",
+    "미달성": "missed",
+    "역대최고": "all_time_best",
+}
 
 
 def _domain_rows(sections: dict[str, list[dict[str, str]]], domain: str) -> list[dict[str, str]]:
@@ -197,6 +274,25 @@ def _workout_set(row: dict[str, str]) -> ds.WorkoutSet:
         "unilateral": _text(row, c, "unilateral").upper() == "Y",
         "rest_target_sec": _int(row, c, "rest_target_sec"),
         "rest_actual_sec": _int(row, c, "rest_actual_sec"),
+        "start_time": _text(row, c, "start_time"),
+        "end_time": _text(row, c, "end_time"),
+        "body_part": ds.to_code(_text(row, c, "body_part"), ds.BODY_PART_VOCAB, BODY_PART_WORDS),
+        "method": ds.to_code(_text(row, c, "method"), ds.WORKOUT_METHODS, WORKOUT_METHOD_WORDS),
+        "session_title": _text(row, c, "session_title"),
+        "from_watch": _text(row, c, "from_watch").upper() == "Y",
+    }
+
+
+def _goal_entry(row: dict[str, str]) -> ds.GoalEntry:
+    c = GOAL_COLUMNS
+    return {
+        "category": ds.to_code(_text(row, c, "category"), ds.GOAL_CATEGORIES, GOAL_CATEGORY_WORDS),
+        "metric": ds.to_code(_text(row, c, "metric"), ds.GOAL_METRICS, GOAL_METRIC_WORDS),
+        "value": _num(row, c, "value"),
+        "unit": ds.to_code(_text(row, c, "unit"), ds.GOAL_UNITS, GOAL_UNIT_WORDS),
+        "start_date": _text(row, c, "start_date"),
+        "target_date": _text(row, c, "target_date"),
+        "note": ds.to_code(_text(row, c, "note"), ds.GOAL_NOTES, GOAL_NOTE_WORDS),
     }
 
 
@@ -242,6 +338,7 @@ def dataset_from_text(raw_text: str) -> ds.Dataset:
     metadata, sections = parse_sections(raw_text)
     dataset = ds.new_dataset(SOURCE_FORMAT, metadata)
 
+    dataset["goals"] = [_goal_entry(r) for r in _domain_rows(sections, "goal")]
     dataset["workout_sets"] = [_workout_set(r) for r in _domain_rows(sections, "workout")]
     meal_rows = _domain_rows(sections, "meal")
     dataset["meals"] = [_meal(r) for r in meal_rows]

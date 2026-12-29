@@ -33,7 +33,7 @@ _load_logo_data_uri = dashboard_html._load_logo_data_uri
 _svg_weight_chart = dashboard_html._svg_weight_chart
 render_html_dashboard = dashboard_html.render_html_dashboard
 
-SCHEMA_VERSION = 5  # 5: categorical values are codes (dataset_schema), "lang" added
+SCHEMA_VERSION = 6  # 6: CSV [목표] section and 6 new [운동] columns (start/end time, body_part, method, session_title, from_watch)
 TEST_WORKOUT_KEYWORDS = ("가나다", "test", "테스트", "dummy", "샘플")
 
 # Keywords are matched case-insensitively. Korean ones match anywhere in the text; ASCII ones only as
@@ -318,6 +318,7 @@ def _build_workout_sessions(
     prev_date: str | None = None
     prev_duration: int | None = None
     prev_set_idx: int | None = None
+    prev_start_time: str | None = None
 
     for wset in workout_sets:
         dt = wset["date"]
@@ -330,22 +331,41 @@ def _build_workout_sessions(
         unilateral = wset["unilateral"]
         target_rest = wset["rest_target_sec"]
         actual_rest = wset["rest_actual_sec"]
+        start_time = wset.get("start_time") or ""
+        end_time = wset.get("end_time") or ""
+        csv_body_part = wset.get("body_part") or ""
+        method = wset.get("method") or ""
+        session_title = wset.get("session_title") or ""
+        from_watch = bool(wset.get("from_watch", False))
 
         is_new_session = (
             current_session is None
             or dt != prev_date
             or duration != prev_duration
             or (set_idx == 0 and prev_set_idx is not None and prev_set_idx >= 0)
+            or (bool(start_time) and bool(prev_start_time) and start_time != prev_start_time)
         )
         if is_new_session:
             current_session = {
                 "date": dt,
                 "duration_min": duration,
                 "condition": condition,
+                "start_time": start_time,
+                "end_time": end_time,
+                "session_title": session_title,
+                "from_watch": from_watch,
                 "sets": [],
                 "has_test_exercise": False,
             }
             sessions.append(current_session)
+        else:
+            if not current_session["start_time"] and start_time:
+                current_session["start_time"] = start_time
+            if not current_session["end_time"] and end_time:
+                current_session["end_time"] = end_time
+            if not current_session["session_title"] and session_title:
+                current_session["session_title"] = session_title
+            current_session["from_watch"] = current_session["from_watch"] or from_watch
 
         is_test = any(kw in exercise.lower() for kw in TEST_WORKOUT_KEYWORDS)
         if is_test:
@@ -354,11 +374,13 @@ def _build_workout_sessions(
         multiplier = 2 if unilateral else 1
         set_volume = weight * reps * multiplier
         est_1rm = weight * (1.0 + reps / 30.0) if weight > 0 and reps > 0 else 0.0
+        resolved_body_part = csv_body_part if csv_body_part else classify_body_part(exercise)
 
         current_session["sets"].append(
             {
                 "exercise": exercise,
-                "body_part": classify_body_part(exercise),
+                "body_part": resolved_body_part,
+                "method": method,
                 "set_order": set_idx,
                 "weight_kg": weight,
                 "reps": reps,
@@ -373,6 +395,7 @@ def _build_workout_sessions(
         prev_date = dt
         prev_duration = duration
         prev_set_idx = set_idx
+        prev_start_time = start_time
 
     clean_sessions: list[dict[str, Any]] = []
     for sess in sessions:
@@ -442,6 +465,8 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
         for s in clean_sessions
         if s["duration_min"] is not None and 0 < s["duration_min"] <= 180
     ]
+    total_valid_duration_min = sum(valid_durations)
+    method_stats: dict[str, dict[str, Any]] = defaultdict(lambda: {"sets": 0, "volume_kg": 0.0})
 
     sessions_detail: list[dict[str, Any]] = []
     weekly_buckets: dict[str, dict[str, Any]] = {}
@@ -466,6 +491,10 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
             else ds.OTHER_BODY_PART
         )
         avg_sess_rest = round(statistics.mean(sess_rests), 1) if sess_rests else None
+        start_time = sess.get("start_time") or ""
+        end_time = sess.get("end_time") or ""
+        session_title = sess.get("session_title") or ""
+        from_watch = bool(sess.get("from_watch", False))
 
         sessions_detail.append(
             {
@@ -478,6 +507,12 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
                 "body_parts": _sorted_parts(bp_set_counts.keys()),
                 "body_part_sets": dict(bp_set_counts),
                 "primary_body_part": primary_bp,
+                "start_time": start_time or None,
+                "end_time": end_time or None,
+                "start_hour_float": _parse_hour_float(start_time),
+                "end_hour_float": _parse_hour_float(end_time),
+                "session_title": session_title or None,
+                "from_watch": from_watch,
             }
         )
 
@@ -516,10 +551,15 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
             body_part_stats[bp]["sets"] += 1
             body_part_stats[bp]["volume_kg"] += st["volume_kg"]
             body_part_stats[bp]["sessions"].add(dt)
+            if st.get("method"):
+                method_stats[st["method"]]["sets"] += 1
+                method_stats[st["method"]]["volume_kg"] += st["volume_kg"]
 
             exercise_history[st["exercise"]].append(
                 {
                     "date": dt,
+                    "body_part": bp,
+                    "method": st.get("method") or "",
                     "weight_kg": st["weight_kg"],
                     "reps": st["reps"],
                     "est_1rm": st["est_1rm"],
@@ -551,8 +591,20 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
         weights = [e["weight_kg"] for e in entries]
         e1rms = [e["est_1rm"] for e in entries]
         sess_count = len({e["date"] for e in entries})
+        bp_counts = Counter(e["body_part"] for e in entries if e.get("body_part"))
+        if bp_counts:
+            max_bp_count = max(bp_counts.values())
+            resolved_bp = next(
+                (e["body_part"] for e in reversed(entries) if bp_counts.get(e.get("body_part")) == max_bp_count),
+                classify_body_part(ex_name),
+            )
+        else:
+            resolved_bp = classify_body_part(ex_name)
+        method_counts = Counter(e["method"] for e in entries if e.get("method"))
+        resolved_method = method_counts.most_common(1)[0][0] if method_counts else None
         exercises_out[ex_name] = {
-            "body_part": classify_body_part(ex_name),
+            "body_part": resolved_bp,
+            "method": resolved_method,
             "total_sets": len(entries),
             "sessions": sess_count,
             "max_weight_kg": max(weights) if weights else 0.0,
@@ -606,6 +658,7 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
         ex_meta = exercises_out[ex_name]
         exercise_series[ex_name] = {
             "body_part": ex_meta["body_part"],
+            "method": ex_meta["method"],
             "total_sets": ex_meta["total_sets"],
             "sessions": sess_count,
             "max_weight_kg": ex_meta["max_weight_kg"],
@@ -616,6 +669,8 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
         }
 
     matrix_body_parts = list(ds.BODY_PARTS)
+    extra_parts = sorted(p for p in present_body_parts if p not in ds.BODY_PARTS and p != ds.OTHER_BODY_PART)
+    matrix_body_parts.extend(extra_parts)
     if ds.OTHER_BODY_PART in present_body_parts:
         matrix_body_parts.append(ds.OTHER_BODY_PART)
 
@@ -675,6 +730,44 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
     active_weeks = len(weekly_weeks)
     clean_count = len(clean_sessions)
 
+    method_total_sets = sum(v["sets"] for v in method_stats.values())
+    method_total_vol = sum(v["volume_kg"] for v in method_stats.values())
+    method_breakdown: dict[str, Any] = {}
+    if method_total_sets > 0:
+        for m_code, info in sorted(method_stats.items(), key=lambda item: item[1]["sets"], reverse=True):
+            method_breakdown[m_code] = {
+                "sets": info["sets"],
+                "set_share_pct": round(info["sets"] / method_total_sets * 100.0, 1),
+                "volume_kg": round(info["volume_kg"], 1),
+                "volume_share_pct": round(info["volume_kg"] / method_total_vol * 100.0, 1) if method_total_vol else 0.0,
+            }
+
+    watch_count = sum(1 for s in clean_sessions if s.get("from_watch"))
+    watch_analytics = {
+        "watch_sessions": watch_count,
+        "total_sessions": clean_count,
+        "watch_session_pct": round(watch_count / clean_count * 100.0, 1) if clean_count else 0.0,
+    }
+
+    start_hours = [h for h in (_parse_hour_float(s.get("start_time")) for s in clean_sessions) if h is not None]
+    end_hours = [h for h in (_parse_hour_float(s.get("end_time")) for s in clean_sessions) if h is not None]
+    tod_buckets = {"morning": 0, "afternoon": 0, "evening": 0, "late_night": 0}
+    for h in start_hours:
+        if 5.0 <= h < 12.0:
+            tod_buckets["morning"] += 1
+        elif 12.0 <= h < 18.0:
+            tod_buckets["afternoon"] += 1
+        elif 18.0 <= h < 22.0:
+            tod_buckets["evening"] += 1
+        else:
+            tod_buckets["late_night"] += 1
+    time_of_day = {
+        "recorded_sessions": len(start_hours),
+        "avg_start_hour": round(statistics.mean(start_hours), 2) if start_hours else None,
+        "avg_end_hour": round(statistics.mean(end_hours), 2) if end_hours else None,
+        "buckets": tod_buckets,
+    }
+
     summary = {
         "total_clean_sessions": clean_count,
         "workout_days": len(by_date),
@@ -684,8 +777,14 @@ def analyze_workouts(workout_sets: list[ds.WorkoutSet]) -> tuple[dict[str, Any],
         "avg_sets_per_session": round(total_sets / clean_count, 1) if clean_count else None,
         "total_volume_kg": round(total_volume, 1),
         "avg_volume_per_session_kg": round(total_volume / clean_count, 1) if clean_count else None,
+        "total_valid_duration_min": total_valid_duration_min,
+        "avg_duration_per_week_min": round(total_valid_duration_min / active_weeks, 1) if active_weeks else None,
+        "avg_volume_per_week_kg": round(total_volume / active_weeks, 1) if active_weeks else None,
         "avg_valid_duration_min": round(statistics.mean(valid_durations), 1) if valid_durations else None,
         "body_parts": body_parts_out,
+        "method_breakdown": method_breakdown,
+        "watch_analytics": watch_analytics,
+        "time_of_day": time_of_day,
         "rest_analytics": {
             "measured_sets": len(all_rests),
             "mean_sec": round(statistics.mean(all_rests), 1) if all_rests else None,
@@ -1099,6 +1198,9 @@ def build_cross_timeline(
                 for st in s["sets"]
                 if st["actual_rest_sec"] is not None
             ]
+            start_times = [s["start_time"] for s in day_workouts if s.get("start_time")]
+            end_times = [s["end_time"] for s in day_workouts if s.get("end_time")]
+            session_titles = list(dict.fromkeys(s["session_title"] for s in day_workouts if s.get("session_title")))
             workout_info = {
                 "sessions": len(day_workouts),
                 "body_parts": bps,
@@ -1108,6 +1210,10 @@ def build_cross_timeline(
                 "duration_min": sum(valid_durs) if valid_durs else None,
                 "avg_rest_sec": round(statistics.mean(rests), 1) if rests else None,
                 "conditions": [s["condition"] for s in day_workouts if s["condition"]],
+                "start_time": min(start_times) if start_times else None,
+                "end_time": max(end_times) if end_times else None,
+                "session_titles": session_titles,
+                "from_watch": any(s.get("from_watch") for s in day_workouts),
             }
 
         fb_text = feedback_by_date.get(dt, "")
@@ -1312,6 +1418,248 @@ def compute_correlations(timeline: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def compute_workout_timing_context(
+    sessions_detail: list[dict[str, Any]],
+    meals_by_date: dict[str, list[dict[str, Any]]],
+    sleep_summary: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Link workout start/end times with same-day meal times and sleep wake/bed times."""
+    timed_sessions = [s for s in sessions_detail if s.get("start_hour_float") is not None]
+    if not timed_sessions:
+        return None
+
+    fasted_sessions = 0
+    meal_linked_sessions = 0
+    pre_meal_gaps_min: list[int] = []
+    post_meal_gaps_min: list[int] = []
+    post_meal_within_2h = 0
+    late_evening_sessions_count = 0
+    post_wake_gaps_min: list[int] = []
+    pre_bed_gaps_min: list[int] = []
+
+    sleep_series = (sleep_summary or {}).get("series") or []
+    sleep_by_date = {p["date"]: p for p in sleep_series if p.get("date")}
+
+    for sess in timed_sessions:
+        dt = sess.get("date") or ""
+        start_h = float(sess["start_hour_float"])
+        end_h = float(sess["end_hour_float"]) if sess.get("end_hour_float") is not None else None
+        if (end_h if end_h is not None else start_h) >= 21.0:
+            late_evening_sessions_count += 1
+
+        day_meals = meals_by_date.get(dt) or []
+        valid_meal_hours = [m["hour_float"] for m in day_meals if m.get("hour_float") is not None]
+        if valid_meal_hours:
+            meal_linked_sessions += 1
+            pre = [h for h in valid_meal_hours if 5.0 <= h < start_h]
+            if not pre:
+                fasted_sessions += 1
+            else:
+                pre_meal_gaps_min.append(round((start_h - max(pre)) * 60))
+            if end_h is not None:
+                post = [h for h in valid_meal_hours if h >= end_h]
+                if post:
+                    gap = round((min(post) - end_h) * 60)
+                    post_meal_gaps_min.append(gap)
+                    if gap <= 120:
+                        post_meal_within_2h += 1
+
+        if sleep_by_date and dt:
+            slp_wake = sleep_by_date.get(dt)
+            if slp_wake:
+                wake_h = _parse_hour_float(slp_wake.get("waketime"))
+                if wake_h is not None and 0.0 <= (start_h - wake_h) <= 6.0:
+                    post_wake_gaps_min.append(round((start_h - wake_h) * 60))
+            if end_h is not None:
+                try:
+                    next_dt = (date.fromisoformat(dt) + timedelta(days=1)).isoformat()
+                except ValueError:
+                    next_dt = ""
+                slp_bed = sleep_by_date.get(next_dt) if next_dt else None
+                if slp_bed:
+                    bed_h = _parse_hour_float(slp_bed.get("bedtime"))
+                    if bed_h is not None:
+                        bed_adj = bed_h + 24.0 if bed_h < 12.0 else bed_h
+                        if 0.0 <= (bed_adj - end_h) <= 12.0:
+                            pre_bed_gaps_min.append(round((bed_adj - end_h) * 60))
+
+    meal_timing = {
+        "measured_sessions": meal_linked_sessions,
+        "fasted_sessions": fasted_sessions,
+        "fasted_pct": round(fasted_sessions / meal_linked_sessions * 100.0, 1) if meal_linked_sessions else None,
+        "avg_pre_meal_gap_min": round(statistics.mean(pre_meal_gaps_min)) if pre_meal_gaps_min else None,
+        "post_meal_sessions": len(post_meal_gaps_min),
+        "avg_post_meal_gap_min": round(statistics.mean(post_meal_gaps_min)) if post_meal_gaps_min else None,
+        "post_meal_within_2h_pct": (
+            round(post_meal_within_2h / len(post_meal_gaps_min) * 100.0, 1) if post_meal_gaps_min else None
+        ),
+    }
+
+    sleep_timing = (
+        {
+            "post_wake_sessions": len(post_wake_gaps_min),
+            "avg_post_wake_gap_min": round(statistics.mean(post_wake_gaps_min)) if post_wake_gaps_min else None,
+            "pre_bed_sessions": len(pre_bed_gaps_min),
+            "avg_pre_bed_gap_min": round(statistics.mean(pre_bed_gaps_min)) if pre_bed_gaps_min else None,
+        }
+        if sleep_by_date
+        else None
+    )
+
+    return {
+        "measured_sessions": len(timed_sessions),
+        "late_evening_sessions_count": late_evening_sessions_count,
+        "meal_timing": meal_timing,
+        "sleep_timing": sleep_timing,
+    }
+
+
+def analyze_goals(
+    goal_entries: list[ds.GoalEntry],
+    workout_summary: dict[str, Any],
+    meal_summary: dict[str, Any],
+    meals_by_date: dict[str, list[dict[str, Any]]],
+    weight_summary: dict[str, Any],
+    period_days: int | None,
+) -> dict[str, Any]:
+    """Compute progress solely against the CSV's [목표] entries (independent of user-profile.md)."""
+    if not goal_entries:
+        return {"count": 0, "weight": None, "workout": {}, "meal": {}, "streaks": {}, "entries": []}
+
+    weight_entries = [g for g in goal_entries if g.get("category") == "weight"]
+    active_weight_entries = [g for g in weight_entries if g.get("note") == "in_progress"]
+    chosen_weight_entries = active_weight_entries or weight_entries
+
+    weight_goal: dict[str, Any] | None = None
+    start_entry = next((g for g in reversed(chosen_weight_entries) if g.get("metric") == "start_weight" and g.get("value") is not None), None)
+    target_entry = next((g for g in reversed(chosen_weight_entries) if g.get("metric") == "target_weight" and g.get("value") is not None), None)
+    if start_entry or target_entry:
+        start_kg = float(start_entry["value"]) if start_entry and start_entry["value"] is not None else None
+        target_kg = float(target_entry["value"]) if target_entry and target_entry["value"] is not None else None
+        current_kg = weight_summary.get("latest_kg")
+        current_ma7_kg = weight_summary.get("latest_ma7_kg")
+        ref_entry = target_entry or start_entry
+        start_date = (ref_entry or {}).get("start_date") or ""
+        target_date = (ref_entry or {}).get("target_date") or ""
+        status = (ref_entry or {}).get("note") or ""
+
+        direction: str | None = None
+        if start_kg is not None and target_kg is not None:
+            if target_kg > start_kg:
+                direction = "gain"
+            elif target_kg < start_kg:
+                direction = "loss"
+            else:
+                direction = "maintain"
+
+        remaining_kg: float | None = None
+        progress_pct: float | None = None
+        if target_kg is not None and current_kg is not None:
+            remaining_kg = round(target_kg - current_kg, 2)
+            if start_kg is not None and target_kg != start_kg:
+                progress_pct = round((current_kg - start_kg) / (target_kg - start_kg) * 100.0, 1)
+
+        days_remaining: int | None = None
+        required_kg_per_week: float | None = None
+        latest_wt_date = weight_summary.get("latest_date")
+        if target_date and latest_wt_date:
+            try:
+                days_remaining = (date.fromisoformat(target_date[:10]) - date.fromisoformat(latest_wt_date[:10])).days
+                if days_remaining > 0 and remaining_kg is not None:
+                    required_kg_per_week = round(remaining_kg / (days_remaining / 7.0), 3)
+            except ValueError:
+                days_remaining = None
+
+        weight_goal = {
+            "start_kg": start_kg,
+            "target_kg": target_kg,
+            "current_kg": current_kg,
+            "current_ma7_kg": current_ma7_kg,
+            "direction": direction,
+            "remaining_kg": remaining_kg,
+            "progress_pct": progress_pct,
+            "start_date": start_date or None,
+            "target_date": target_date or None,
+            "days_remaining": days_remaining,
+            "required_kg_per_week": required_kg_per_week,
+            "status": status or None,
+        }
+
+    workout_actual_keys = {
+        "weekly_sessions": "avg_sessions_per_week",
+        "weekly_duration_min": "avg_duration_per_week_min",
+        "weekly_volume_kg": "avg_volume_per_week_kg",
+    }
+    workout_goals: dict[str, Any] = {}
+    for g in goal_entries:
+        metric = g.get("metric")
+        val = g.get("value")
+        if g.get("category") != "workout" or metric not in workout_actual_keys or val is None or val <= 0:
+            continue
+        target = float(val)
+        actual = workout_summary.get(workout_actual_keys[metric])
+        workout_goals[metric] = {
+            "target": target,
+            "actual_per_week": actual,
+            "progress_pct": round(actual / target * 100.0, 1) if actual is not None else None,
+            "met": (actual >= target) if actual is not None else None,
+            "start_date": g.get("start_date") or None,
+            "unit": g.get("unit") or None,
+        }
+
+    meal_goals: dict[str, Any] = {}
+    main_meal_types = ("breakfast", "lunch", "dinner")
+    for g in goal_entries:
+        if g.get("category") != "meal" or g.get("metric") != "daily_meals":
+            continue
+        val = g.get("value")
+        if val is None or val <= 0:
+            continue
+        target = float(val)
+        dated_days = [dm for dt, dm in meals_by_date.items() if dt and dm]
+        main_counts = [sum(1 for m in dm if m["meal_type"] in main_meal_types) for dm in dated_days]
+        all_counts = [len(dm) for dm in dated_days]
+        actual_main = round(statistics.mean(main_counts), 1) if main_counts else None
+        days_met = sum(1 for c in main_counts if c >= target)
+        days_met_all = sum(1 for c in all_counts if c >= target)
+        meal_goals["daily_meals"] = {
+            "target": target,
+            "basis": "main_meals",
+            "actual_main_meals_per_day": actual_main,
+            "actual_avg_per_day": meal_summary.get("avg_meals_per_day"),
+            "meal_days": len(main_counts),
+            "days_meeting_target": days_met,
+            "days_meeting_target_all": days_met_all,
+            "target_hit_rate_pct": round(days_met / len(main_counts) * 100.0, 1) if main_counts else None,
+            "progress_pct": round(actual_main / target * 100.0, 1) if actual_main is not None else None,
+            "met": (actual_main >= target) if actual_main is not None else None,
+            "start_date": g.get("start_date") or None,
+            "unit": g.get("unit") or None,
+        }
+
+    streaks: dict[str, Any] = {}
+    for g in goal_entries:
+        if g.get("category") != "streak" or g.get("value") is None:
+            continue
+        metric = g.get("metric")
+        ival = int(round(float(g["value"])))
+        if metric == "best_meal_streak":
+            streaks["best_meal_days"] = ival
+        elif metric == "best_workout_week_streak":
+            streaks["best_workout_weeks"] = ival
+        elif metric:
+            streaks[metric] = ival
+
+    return {
+        "count": len(goal_entries),
+        "weight": weight_goal,
+        "workout": workout_goals,
+        "meal": meal_goals,
+        "streaks": streaks,
+        "entries": list(goal_entries),
+    }
+
+
 def _period_days(metadata: dict[str, str], timeline: list[dict[str, Any]]) -> int | None:
     """Days in `# 기간:`; without it, the span of the record dates (as the monthly review estimates)."""
     m = re.search(r"(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})", metadata.get("period") or "")
@@ -1360,15 +1708,29 @@ def analyze_dataset(
         feedback_groups=feedback_groups,
     )
     correlations = compute_correlations(timeline)
+    correlations["workout_timing_context"] = compute_workout_timing_context(
+        workout_summary["sessions_detail"], meals_by_date, sleep_summary
+    )
 
-    # Sessions per week over the CSV's period, the same basis the monthly review uses. Counting the
-    # calendar weeks that have a workout overstates the weeks (Nov 2026 touches 6 of them).
+    # Sessions/duration/volume per week over the CSV's period, the same basis the monthly review uses.
+    # Counting the calendar weeks that have a workout overstates the weeks (Nov 2026 touches 6 of them).
     period_days = _period_days(dataset["metadata"], timeline)
     if period_days and workout_summary["total_clean_sessions"]:
-        workout_summary["avg_sessions_per_week"] = round(workout_summary["total_clean_sessions"] / (period_days / 7.0), 1)
+        period_weeks = period_days / 7.0
+        workout_summary["avg_sessions_per_week"] = round(workout_summary["total_clean_sessions"] / period_weeks, 1)
+        workout_summary["avg_duration_per_week_min"] = round(workout_summary["total_valid_duration_min"] / period_weeks, 1)
+        workout_summary["avg_volume_per_week_kg"] = round(workout_summary["total_volume_kg"] / period_weeks, 1)
         workout_summary["sessions_per_week_basis"] = "period"
     else:
         workout_summary["sessions_per_week_basis"] = "active_weeks"
+    goals_summary = analyze_goals(
+        dataset.get("goals") or [],
+        workout_summary,
+        meal_summary,
+        meals_by_date,
+        weight_summary,
+        period_days,
+    )
     daily_metrics = parse_daily_metrics(daily_notes, ((profile or {}).get("daily_log") or {}).get("metrics"))
 
     available_domains = {
@@ -1379,6 +1741,7 @@ def analyze_dataset(
         "activity": activity_summary.get("count", 0) > 0,
         "steps": activity_summary.get("count", 0) > 0,
         "sleep": sleep_summary.get("count", 0) > 0,
+        "goals": goals_summary["count"] > 0,
     }
 
     source_warnings = dataset["source_warnings"]
@@ -1401,6 +1764,7 @@ def analyze_dataset(
             "warning_count": len(all_warnings),
             "warnings": all_warnings,
         },
+        "goals": goals_summary,
         "workout": workout_summary,
         "meal": meal_summary,
         "weight": weight_summary,

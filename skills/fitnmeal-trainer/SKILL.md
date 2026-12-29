@@ -23,7 +23,9 @@ description: Fit&Meal 월간 CSV의 운동 데이터([운동])와 user-profile.m
    - 기록 폴더는 워크벤치와 같은 `.fitnmeal-data/history/`입니다. Antigravity에서 `PLUGIN_DATA`를 따로 지정했다면 그 폴더의 `history/`를 쓰세요(그래야 워크벤치와 약속이 공유됩니다).
    - 테스트성 데이터 제외 및 시간 이상치(`data_hygiene.warnings`)가 있다면 분석 서두에 짧게 명시합니다.
 3. **트레이닝 분석 항목**
-   - **부위별 볼륨·빈도 밸런스**: `workout.body_parts`의 세트 수·비중·볼륨(`단일운동=Y` ×2 반영됨)을 사용자의 목표 체형과 대조해 과잉/부족 부위를 짚습니다.
+   - **부위별 볼륨·빈도 밸런스**: `workout.body_parts`의 세트 수·비중·볼륨(`단일운동=Y` ×2 반영됨; CSV의 `운동부위` 값이 있으면 키워드 추론보다 우선, `이두`/`삼두`/`전완`은 `arms`로 정규화되고 커스텀 앵커는 원문 보존)을 사용자의 목표 체형과 대조해 과잉/부족 부위를 짚습니다.
+   - **운동방식 · 워치 측정 · 시간대 분포**: `workout.method_breakdown`(바벨/덤벨/머신/케이블/맨몸 비중), `workout.watch_analytics`(워치 측정 세션 비율), `workout.time_of_day`(시작/종료 시각 평균 및 시간대 분포), `sessions_detail[].session_title`이 있으면 함께 해석합니다.
+   - **CSV `[목표]` 진행률 연동**: `analysis.goals.workout`에 주간 운동 횟수·시간·볼륨 목표 대비 달성률이 있으면 확인하되, `user-profile.md`에 `training.days_per_week`가 설정되어 있으면 프로필 값을 우선하고 비어 있을 때만 CSV `[목표]`를 폴백으로 사용합니다.
    - **휴식 밀도 & 피로도 진단**: `workout.rest_analytics`(평균, 중앙값, p90, 180초 초과 비율, 목표 휴식 준수율)와 `workout.condition_breakdown`(`refreshed`=개운함 vs `tired`=지침)을 비교해 피로가 집중되는 세션을 찾습니다.
    - **주요 종목 수행력**: `workout.all_exercises`의 최고 무게와 추정 1RM(`best_est_1rm_kg`)을 기준으로 성장/정체 종목을 요약합니다.
 4. **맞춤형 액션 플랜 출력**

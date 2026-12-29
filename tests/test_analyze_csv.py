@@ -112,7 +112,7 @@ class AnalyzeCsvTest(unittest.TestCase):
 
     def test_schema_v2_desktop_analytics(self) -> None:
         res = analyze_csv(self.csv_path)
-        self.assertEqual(res["schema_version"], 5)
+        self.assertEqual(res["schema_version"], 6)
         self.assertEqual(res["lang"], "ko")
 
         domains = res["available_domains"]
@@ -123,6 +123,11 @@ class AnalyzeCsvTest(unittest.TestCase):
         self.assertFalse(domains["activity"])
         self.assertFalse(domains["steps"])
         self.assertFalse(domains["sleep"])
+        self.assertFalse(domains["goals"])
+        self.assertEqual(res["goals"]["count"], 0)
+        self.assertIsNone(res["correlations"]["workout_timing_context"])
+        self.assertEqual(res["workout"]["method_breakdown"], {})
+        self.assertEqual(res["workout"]["watch_analytics"]["watch_sessions"], 0)
 
         wo = res["workout"]
         self.assertEqual(len(wo["sessions_detail"]), 2)
@@ -367,6 +372,147 @@ class AnalyzeCsvTest(unittest.TestCase):
             self.assertNotIn("steps", entry)
         day2 = next(t for t in res["timeline"] if t["date"] == "2026-11-02")
         self.assertEqual(day2["activity"]["steps"], 8400)
+
+    def test_v2_body_part_override_method_watch_and_custom_anchor(self) -> None:
+        v2_csv = """# Fit&Meal 주간 데이터
+# 기간: 2026-11-30 ~ 2026-12-06
+# 생성일: 2026-12-29
+
+[목표]
+구분,항목,값,단위,시작일,목표일,비고
+체중,시작체중,69.4,kg,2026-12-02,2027-04-30,진행중
+체중,목표체중,71.5,kg,2026-12-02,2027-04-30,진행중
+운동,주간운동횟수,4,회/주,2026-11-30,,
+운동,주간운동시간,200,분/주,2026-11-30,,
+운동,주간볼륨,10000,kg/주,2026-11-30,,
+식단,일일목표끼니,3,끼/일,2026-11-30,,
+연속기록,최고식단연속,35,일,,,역대최고
+연속기록,최고운동주간연속,10,주,,,역대최고
+
+[운동]
+날짜,운동시간(분),운동후컨디션,운동명,세트순서,무게(kg),횟수,그립,단일운동,메모,슈퍼세트묶음,휴식목표(초),실제휴식(초),평균심박(bpm),최대심박(bpm),시작시각,종료시각,운동부위,운동방식,세션제목,워치측정
+2026-11-30,44,개운함,머신 시티드 딥스,0,40,10,,N,,,,60,,,07:07,07:52,삼두,머신,아침 팔,Y
+2026-11-30,44,개운함,머신 바이셉 컬,1,20,10,,Y,,,,60,,,07:07,07:52,이두,케이블,아침 팔,Y
+2026-11-30,30,보통,벤치 프레스,0,60,10,,N,,,,90,,,18:30,19:00,,바벨,저녁 가슴,N
+2026-12-01,73,개운함,슈러그,0,30,10,,N,,,90,51,,,06:36,07:50,어깨,덤벨,,Y
+2026-12-03,67,개운함,폼롤러 루틴,0,0,10,,N,,,,30,,,21:00,21:40,재활,맨몸,회복,Y
+
+[식단]
+날짜,식사시간,식사종류,식사방식,음식,포만감,식후상태,식단점수,단백질(1-5),식이섬유(1-5),정제탄수(1-5),유분·지방(1-5),나트륨(1-5)
+2026-11-30,08:30,아침,집밥,닭가슴살,적당함,편안함,3.5,4,2,2,2,2
+2026-11-30,12:30,점심,집밥,공기밥,적당함,편안함,3.2,3,2,3,2,2
+2026-11-30,17:30,저녁,집밥,계란,적당함,편안함,3.4,3.5,2,2,2,2
+2026-12-01,12:00,점심,외식,비빔밥,적당함,편안함,3.0,3,2.5,3,2,3
+2026-12-01,15:00,간식,가공·간편식,견과류,가벼움,편안함,3.1,2,2,1,2,1
+2026-12-01,20:00,저녁,집밥,된장찌개,적당함,편안함,3.2,3,2.5,2,2,3
+
+[체중]
+날짜,체중(kg)
+2026-11-30,69.4
+2026-12-02,70.0
+2026-12-05,70.45
+
+[수면]
+기상날짜,취침시각,기상시각,총수면(분),깊은수면(분),렘수면(분),얕은수면(분),깨어남(분),데이터출처
+2026-11-30,23:30,06:30,420,80,100,230,10,HealthConnect
+2026-12-01,00:30,06:00,330,60,80,180,10,HealthConnect
+"""
+        p = Path(self.tmp_dir.name) / "v2.csv"
+        p.write_text(v2_csv, encoding="utf-8")
+        res = analyze_csv(p)
+        self.assertEqual(res["schema_version"], 6)
+        self.assertTrue(res["available_domains"]["goals"])
+
+        wo = res["workout"]
+        # 4 sessions: 2 on 2026-11-30 split by distinct start_time, plus 12-01 and 12-03.
+        self.assertEqual(wo["total_clean_sessions"], 4)
+        # 머신 시티드 딥스 has CSV 운동부위=삼두 -> arms (overrides chest keyword).
+        self.assertEqual(wo["all_exercises"]["머신 시티드 딥스"]["body_part"], "arms")
+        self.assertEqual(wo["exercise_series"]["머신 시티드 딥스"]["body_part"], "arms")
+        # 슈러그 has CSV 운동부위=어깨 -> shoulder (overrides back keyword).
+        self.assertEqual(wo["all_exercises"]["슈러그"]["body_part"], "shoulder")
+        # 벤치 프레스 has blank 운동부위 -> falls back to keyword chest.
+        self.assertEqual(wo["all_exercises"]["벤치 프레스"]["body_part"], "chest")
+        # Custom anchor '재활' preserved in body_parts and weekly matrix.
+        self.assertEqual(wo["body_parts"]["재활"]["sets"], 1)
+        self.assertIn("재활", wo["weekly_body_part_matrix"]["body_parts"])
+
+        # method breakdown & watch analytics & time_of_day
+        self.assertEqual(wo["method_breakdown"]["machine"]["sets"], 1)
+        self.assertEqual(wo["method_breakdown"]["barbell"]["sets"], 1)
+        self.assertEqual(wo["watch_analytics"], {"watch_sessions": 3, "total_sessions": 4, "watch_session_pct": 75.0})
+        self.assertEqual(wo["time_of_day"]["recorded_sessions"], 4)
+        self.assertEqual(wo["time_of_day"]["buckets"]["morning"], 2)
+        self.assertEqual(wo["time_of_day"]["buckets"]["evening"], 2)
+        self.assertEqual(wo["sessions_detail"][0]["session_title"], "아침 팔")
+        self.assertEqual(wo["sessions_detail"][1]["start_time"], "18:30")
+        self.assertFalse(wo["sessions_detail"][1]["from_watch"])
+
+        # Timeline workout metadata
+        day_nov30 = next(t for t in res["timeline"] if t["date"] == "2026-11-30")
+        self.assertEqual(day_nov30["workout"]["start_time"], "07:07")
+        self.assertEqual(day_nov30["workout"]["end_time"], "19:00")
+        self.assertEqual(day_nov30["workout"]["session_titles"], ["아침 팔", "저녁 가슴"])
+        self.assertTrue(day_nov30["workout"]["from_watch"])
+
+        # Timing context: meal + sleep (including post-midnight bedtime 00:30 after 11-30 evening session)
+        tc = res["correlations"]["workout_timing_context"]
+        self.assertEqual(tc["measured_sessions"], 4)
+        self.assertEqual(tc["late_evening_sessions_count"], 1)  # 21:00 ~ 21:40
+        mt = tc["meal_timing"]
+        self.assertEqual(mt["measured_sessions"], 3)
+        self.assertEqual(mt["fasted_sessions"], 2)  # 11-30 07:07 and 12-01 06:36
+        self.assertEqual(mt["avg_pre_meal_gap_min"], 60)  # 18:30 - 17:30
+        self.assertEqual(mt["post_meal_within_2h_pct"], 50.0)  # 11-30 07:52->08:30 (38m), 12-01 07:50->12:00 (250m)
+        st = tc["sleep_timing"]
+        self.assertEqual(st["avg_post_wake_gap_min"], 36)  # avg(07:07-06:30=37, 06:36-06:00=36) = 36.5 -> round = 36
+        self.assertEqual(st["pre_bed_sessions"], 1)  # only the 11-30 evening session (19:00 -> 00:30 = 330m) is within 12h of bed
+        self.assertEqual(st["avg_pre_bed_gap_min"], 330)
+
+        # Goals summary (strictly from CSV [목표])
+        goals = res["goals"]
+        self.assertEqual(goals["count"], 8)
+        gw = goals["weight"]
+        self.assertEqual((gw["start_kg"], gw["current_kg"], gw["target_kg"]), (69.4, 70.45, 71.5))
+        self.assertEqual(gw["direction"], "gain")
+        self.assertEqual(gw["progress_pct"], 50.0)
+        self.assertEqual(gw["remaining_kg"], 1.05)
+        self.assertEqual(gw["status"], "in_progress")
+        self.assertGreater(gw["days_remaining"], 100)
+        self.assertGreater(gw["required_kg_per_week"], 0)
+        self.assertEqual(goals["workout"]["weekly_sessions"]["target"], 4.0)
+        self.assertTrue(goals["workout"]["weekly_sessions"]["met"])
+        self.assertEqual(goals["workout"]["weekly_duration_min"]["actual_per_week"], 214.0)
+        self.assertTrue(goals["workout"]["weekly_duration_min"]["met"])
+        gm = goals["meal"]["daily_meals"]
+        self.assertEqual(gm["basis"], "main_meals")
+        self.assertEqual(gm["actual_main_meals_per_day"], 2.5)  # 11-30: 3 main, 12-01: 2 main
+        self.assertEqual(gm["actual_avg_per_day"], 3.0)  # 6 total / 2 days
+        self.assertEqual(gm["days_meeting_target"], 1)
+        self.assertEqual(gm["days_meeting_target_all"], 2)
+        self.assertFalse(gm["met"])
+        self.assertEqual(goals["streaks"], {"best_meal_days": 35, "best_workout_weeks": 10})
+
+    def test_legacy_fitnmeal_2026_11_regression(self) -> None:
+        legacy_path = Path(__file__).resolve().parent.parent / "fitnmeal_2026-11.csv"
+        if not legacy_path.is_file():
+            self.skipTest("fitnmeal_2026-11.csv not present")
+        res = analyze_csv(legacy_path)
+        self.assertEqual(res["schema_version"], 6)
+        self.assertFalse(res["available_domains"]["goals"])
+        self.assertEqual(res["goals"]["count"], 0)
+        self.assertEqual(res["workout"]["total_clean_sessions"], 18)
+        self.assertEqual(res["workout"]["total_sets"], 373)
+        self.assertEqual(
+            {k: v["sets"] for k, v in res["workout"]["body_parts"].items()},
+            {"back": 96, "chest": 90, "arms": 79, "legs": 72, "shoulder": 17, "core": 15, "other": 4},
+        )
+        self.assertEqual(res["meal"]["overall"]["meal_count"], 137)
+        self.assertEqual(res["weight"]["count"], 28)
+        self.assertEqual(res["data_hygiene"]["warning_count"], 4)
+        self.assertIsNone(res["correlations"]["workout_timing_context"])
+        self.assertEqual(res["workout"]["method_breakdown"], {})
+        self.assertEqual(res["workout"]["watch_analytics"]["watch_sessions"], 0)
 
 
 if __name__ == "__main__":

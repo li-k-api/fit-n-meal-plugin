@@ -426,6 +426,30 @@ def build_monthly_snapshot(
         if _parse_date(p.get("date")) and _num(p.get("weight_kg"))
     ]
     body = (profile or {}).get("body") or {}
+    raw_goals = analysis.get("goals") or {}
+    csv_goals: dict[str, Any] | None = None
+    if raw_goals.get("count"):
+        gw = raw_goals.get("weight")
+        gwo = raw_goals.get("workout") or {}
+        gml = raw_goals.get("meal") or {}
+        csv_goals = {
+            "weight": (
+                {
+                    "start_kg": gw.get("start_kg"),
+                    "target_kg": gw.get("target_kg"),
+                    "start_date": gw.get("start_date"),
+                    "target_date": gw.get("target_date"),
+                    "status": gw.get("status"),
+                }
+                if gw
+                else None
+            ),
+            "weekly_sessions": (gwo.get("weekly_sessions") or {}).get("target"),
+            "weekly_duration_min": (gwo.get("weekly_duration_min") or {}).get("target"),
+            "weekly_volume_kg": (gwo.get("weekly_volume_kg") or {}).get("target"),
+            "daily_meals": (gml.get("daily_meals") or {}).get("target"),
+            "streaks": dict(raw_goals.get("streaks") or {}),
+        }
     return {
         "schema": SNAPSHOT_SCHEMA,
         "month": period["month"],
@@ -437,6 +461,7 @@ def build_monthly_snapshot(
         "metrics": extract_metrics(analysis, period),
         "weight_points": weight_points,
         "profile_goal": {"goal": body.get("goal"), "target_weight_kg": body.get("target_weight_kg")} if body else None,
+        "csv_goals": csv_goals,
     }
 
 
@@ -743,6 +768,33 @@ def build_trends(
     return trends
 
 
+def _effective_target_weight(
+    profile: dict[str, Any] | None, snapshot: dict[str, Any] | None
+) -> tuple[list[float] | None, str | None]:
+    """user-profile.md takes priority; fall back to an in-progress CSV [목표] target weight."""
+    target = ((profile or {}).get("body") or {}).get("target_weight_kg")
+    if isinstance(target, list) and len(target) == 2 and all(_num(v) is not None for v in target):
+        return [float(target[0]), float(target[1])], "profile"
+    csv_w = ((snapshot or {}).get("csv_goals") or {}).get("weight") or {}
+    csv_t = _num(csv_w.get("target_kg"))
+    if csv_w.get("status") == "in_progress" and csv_t is not None:
+        return [csv_t, csv_t], "csv"
+    return None, None
+
+
+def _effective_days_per_week(
+    profile: dict[str, Any] | None, snapshot: dict[str, Any] | None
+) -> tuple[float | None, str | None]:
+    """user-profile.md takes priority; fall back to CSV [목표] weekly_sessions."""
+    days = _num(((profile or {}).get("training") or {}).get("days_per_week"))
+    if days is not None and days > 0:
+        return days, "profile"
+    csv_days = _num(((snapshot or {}).get("csv_goals") or {}).get("weekly_sessions"))
+    if csv_days is not None and csv_days > 0:
+        return csv_days, "csv"
+    return None, None
+
+
 def compute_pace(
     snapshots: dict[str, dict[str, Any]], month: str, profile: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -752,12 +804,7 @@ def compute_pace(
     custom = body.get("pace_pct_per_week")
     if isinstance(custom, list) and len(custom) == 2 and all(_num(v) is not None for v in custom) and custom[0] <= custom[1]:
         rec = (float(custom[0]), float(custom[1]))
-    target = body.get("target_weight_kg")
-    target_range = (
-        [float(target[0]), float(target[1])]
-        if isinstance(target, list) and len(target) == 2 and all(_num(v) is not None for v in target)
-        else None
-    )
+    target_range, target_source = _effective_target_weight(profile, snapshots.get(month))
 
     # Points from every month up to this one; a later snapshot wins for a repeated date.
     by_date: dict[date, float] = {}
@@ -776,6 +823,7 @@ def compute_pace(
         "goal": goal,
         "recommended": list(rec) if rec else None,
         "target_range_kg": target_range,
+        "target_source": target_source,
         "window": {"start": pts[0][0].isoformat(), "end": pts[-1][0].isoformat(), "points": len(pts)} if pts else None,
         "weekly_rate_pct": None,
         "kg_per_week": None,
@@ -854,7 +902,7 @@ def suggest_metrics(
         if v is not None and ((direction == "up" and v < 3.0) or (direction == "down" and v > 3.0)):
             # Worst nutrient first within the same priority (fiber 1.4 before protein 2.5).
             cands.append((1 + 0.1 / (1 + abs(v - 3.0)), f"meal.nutrient:{key}", "nutrient_bottleneck"))
-    days = _num(((profile or {}).get("training") or {}).get("days_per_week"))
+    days, _ = _effective_days_per_week(profile, snapshot)
     if days and (v := val("workout.sessions_per_week")) is not None and v < days - 0.5:
         cands.append((1, "workout.sessions_per_week", "below_profile_days"))
     part_vals = {bp: val(f"workout.body_part_sets:{bp}") for bp in BODY_PARTS}
@@ -877,7 +925,7 @@ def suggest_metrics(
         seen.add(mid)
         spec = resolve_metric(mid)
         value = lookup_metric(metrics, mid)["value"]
-        target = default_target(mid, value, profile)
+        target = default_target(mid, value, profile, snapshot=snapshot)
         out.append({
             "metric": mid,
             "label": spec["label"],
@@ -903,7 +951,9 @@ def _half(v: float) -> float:
     return round(v * 2) / 2
 
 
-def default_target(metric_id: str, value: Any, profile: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def default_target(
+    metric_id: str, value: Any, profile: dict[str, Any] | None = None, *, snapshot: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
     """A target one month can reach from `value` ("한 달에 닿을 만한 거리"). None: no sensible default
     (weight, 1-line daily log), so the metric can't be adopted with one click."""
     v = _num(value)
@@ -924,7 +974,7 @@ def default_target(metric_id: str, value: Any, profile: dict[str, Any] | None = 
     if metric_id == "meal.weekend_score_gap":
         return {"op": "<=", "value": round(max(v / 2, 0.1), 2)} if v > 0.1 else None
     if metric_id == "workout.sessions_per_week":
-        days = _num(((profile or {}).get("training") or {}).get("days_per_week"))
+        days, _ = _effective_days_per_week(profile, snapshot)
         return {"op": ">=", "value": float(days) if days and days > v else float(int(v) + 1)}
     if family == "workout.body_part_sets":
         return {"op": ">=", "value": float(round(max(v * 2, v + 4)))}
@@ -969,7 +1019,7 @@ def adopt_suggestion(
         return [], [{"index": 0, "error": i18n.tr("err.unknown_metric", metric=repr(metric_id))}]
     entry = lookup_metric((snapshots.get(source_month) or {}).get("metrics") or {}, spec["id"]) if source_month else None
     value = _num((entry or {}).get("value"))
-    target = default_target(spec["id"], value, profile)
+    target = default_target(spec["id"], value, profile, snapshot=snapshots.get(source_month) if source_month else None)
     if target is None:
         return [], [{"index": 0, "error": i18n.tr("err.no_default_target")}]
     why = i18n.tr("commitment.why", month=i18n.month_name(source_month), value=f"{value:g}", unit=_title_unit(spec["unit"]))

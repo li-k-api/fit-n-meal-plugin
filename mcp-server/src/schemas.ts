@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const APP_URI = "ui://fitnmeal/workbench.html";
-export const SECTION_MARKER_RE = /^\[(운동|식단|체중|일일피드백|일일활동|걸음수|수면|활동)\]\s*$/m;
+export const SECTION_MARKER_RE = /^\[(목표|운동|식단|체중|일일피드백|일일활동|걸음수|수면|활동)\]\s*$/m;
 
 export type ThemeMode = "system" | "light" | "dark";
 /** Workbench language setting; "auto" follows the host/browser locale the UI reports. */
@@ -182,7 +182,7 @@ export const MAX_DATASETS = 15;
 /** Files a dataset leaves in datasets/: CSV copy, analysis summary, AI briefing. */
 export const DATASET_FILE_RE = /^([0-9a-z]+-[0-9a-f]{6})\.(csv|summary\.json|briefing\.json)$/;
 /** analyze_csv.py's SCHEMA_VERSION. Older cached summaries are re-analyzed on read. */
-export const ANALYSIS_SCHEMA = 5;
+export const ANALYSIS_SCHEMA = 6;
 /** JSON arguments up to this size are passed inline to analyze_csv.py instead of via temp files. */
 export const INLINE_JSON_ARG_MAX_BYTES = 4096;
 export const MAX_REVIEW_CACHE = 24;

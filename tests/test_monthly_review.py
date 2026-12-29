@@ -526,6 +526,27 @@ class PaceTest(unittest.TestCase):
         self.assertEqual(pace["assessment"], "in_range")
         self.assertEqual(pace["goal_history"], [{"month": "2026-10", "goal": "cut"}])
 
+    def test_csv_goals_fallback_and_profile_priority(self) -> None:
+        snaps = self.snaps("2026-12", date(2026, 12, 1), 20, 69.0, 0.02, goal="lean_gain")
+        snaps["2026-12"]["csv_goals"] = {
+            "weight": {"start_kg": 69.0, "target_kg": 72.0, "start_date": "2026-12-01", "target_date": "2027-04-30", "status": "in_progress"},
+            "weekly_sessions": 4.0,
+        }
+        # Profile overrides CSV when both are present.
+        pace_prof = mr.compute_pace(snaps, "2026-12", {"body": {"goal": "lean_gain", "target_weight_kg": [70, 71]}})
+        self.assertEqual((pace_prof["target_range_kg"], pace_prof["target_source"]), ([70.0, 71.0], "profile"))
+        self.assertEqual(mr.default_target("workout.sessions_per_week", 2.0, {"training": {"days_per_week": 5}}, snapshot=snaps["2026-12"]), {"op": ">=", "value": 5.0})
+
+        # Without profile targets, active CSV [목표] fills in.
+        pace_csv = mr.compute_pace(snaps, "2026-12", {"body": {"goal": "lean_gain"}})
+        self.assertEqual((pace_csv["target_range_kg"], pace_csv["target_source"]), ([72.0, 72.0], "csv"))
+        self.assertEqual(mr.default_target("workout.sessions_per_week", 2.0, None, snapshot=snaps["2026-12"]), {"op": ">=", "value": 4.0})
+
+        # Ended/achieved CSV weight goal is ignored as fallback.
+        snaps["2026-12"]["csv_goals"]["weight"]["status"] = "achieved"
+        pace_none = mr.compute_pace(snaps, "2026-12", {"body": {"goal": "lean_gain"}})
+        self.assertEqual((pace_none["target_range_kg"], pace_none["target_source"]), (None, None))
+
 
 if __name__ == "__main__":
     unittest.main()

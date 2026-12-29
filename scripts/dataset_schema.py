@@ -20,12 +20,22 @@ from __future__ import annotations
 
 from typing import Any, TypedDict
 
-DATASET_SCHEMA_VERSION = 1
+DATASET_SCHEMA_VERSION = 2  # 2: adds Dataset.goals and 6 optional WorkoutSet fields (start/end time, body_part, method, session_title, from_watch)
 
 
-class WorkoutSet(TypedDict):
+class _WorkoutSetOptional(TypedDict, total=False):
+    start_time: str  # local HH:mm, "" when missing
+    end_time: str  # local HH:mm, "" when missing
+    body_part: str  # BODY_PART_VOCAB code or preserved custom anchor, "" when missing
+    method: str  # WORKOUT_METHODS code or raw text, "" when missing
+    session_title: str  # session/routine title, "" when missing
+    from_watch: bool  # True when recorded via watch, False on legacy CSV
+
+
+class WorkoutSet(_WorkoutSetOptional):
     """One set. Consecutive sets with the same date and duration_min form a session; set_index 0
-    after a non-negative index also starts one (see analyze_csv._build_workout_sessions)."""
+    after a non-negative index (or a changed non-empty start_time) also starts one (see
+    analyze_csv._build_workout_sessions)."""
 
     date: str  # YYYY-MM-DD, "" when missing
     duration_min: int | None  # the session's length, repeated on each of its sets
@@ -37,6 +47,16 @@ class WorkoutSet(TypedDict):
     unilateral: bool  # volume counts both sides
     rest_target_sec: int | None
     rest_actual_sec: int | None
+
+
+class GoalEntry(TypedDict):
+    category: str  # GOAL_CATEGORIES code: "weight" | "workout" | "meal" | "streak"
+    metric: str  # GOAL_METRICS code
+    value: float | None
+    unit: str  # GOAL_UNITS code
+    start_date: str  # YYYY-MM-DD or ""
+    target_date: str  # YYYY-MM-DD or ""
+    note: str  # GOAL_NOTES code ("in_progress" | "achieved" | "ended" | "missed" | "all_time_best" | "")
 
 
 class Meal(TypedDict):
@@ -87,7 +107,11 @@ class SleepNight(TypedDict):
     source: str  # where the device data came from, e.g. "HealthConnect"
 
 
-class Dataset(TypedDict):
+class _DatasetOptional(TypedDict, total=False):
+    goals: list[GoalEntry]
+
+
+class Dataset(_DatasetOptional):
     schema: int  # DATASET_SCHEMA_VERSION
     source_format: str  # the adapter that produced it, e.g. "fitnmeal_csv"
     # The source's header lines: period ("2026-11-01 ~ 2026-11-30"), generated_at, title. Passed
@@ -141,6 +165,63 @@ POST_STATES: dict[str, tuple[str, ...]] = {
 }
 BODY_PARTS: tuple[str, ...] = ("chest", "back", "legs", "arms", "shoulder", "core")  # + "other"
 OTHER_BODY_PART = "other"
+BODY_PART_VOCAB: dict[str, tuple[str, ...]] = {
+    "chest": ("chest", "pec", "pecs"),
+    "back": ("back", "lats", "lat"),
+    "legs": ("legs", "leg", "lower body", "lower_body", "glutes", "glute", "quads", "hamstrings"),
+    "arms": ("arms", "arm", "biceps", "bicep", "triceps", "tricep", "forearms", "forearm"),
+    "shoulder": ("shoulder", "shoulders", "delts", "delt"),
+    "core": ("core", "abs", "ab", "abdominals"),
+    "other": ("other", "etc"),
+}
+WORKOUT_METHODS: dict[str, tuple[str, ...]] = {
+    "barbell": ("barbell",),
+    "dumbbell": ("dumbbell",),
+    "machine": ("machine",),
+    "cable": ("cable",),
+    "bodyweight": ("bodyweight", "body weight", "body-weight", "calisthenics"),
+    "smith": ("smith", "smith machine", "smith_machine"),
+    "kettlebell": ("kettlebell",),
+    "band": ("band", "resistance band", "bands"),
+    "ez_bar": ("ez_bar", "ez bar", "ez-bar"),
+    "other": ("other", "etc"),
+}
+GOAL_CATEGORIES: dict[str, tuple[str, ...]] = {
+    "weight": ("weight",),
+    "workout": ("workout", "exercise", "training"),
+    "meal": ("meal", "diet", "nutrition"),
+    "streak": ("streak", "streaks"),
+}
+GOAL_METRICS: dict[str, tuple[str, ...]] = {
+    "start_weight": ("start_weight", "start weight", "starting weight"),
+    "target_weight": ("target_weight", "target weight", "goal weight"),
+    "weekly_sessions": ("weekly_sessions", "weekly workouts", "weekly workout count"),
+    "weekly_duration_min": ("weekly_duration_min", "weekly duration", "weekly workout time"),
+    "weekly_volume_kg": ("weekly_volume_kg", "weekly volume", "weekly workout volume"),
+    "daily_meals": ("daily_meals", "daily target meals", "daily meals"),
+    "best_meal_streak": ("best_meal_streak", "best meal streak", "longest meal streak"),
+    "best_workout_week_streak": (
+        "best_workout_week_streak",
+        "best workout week streak",
+        "longest workout week streak",
+    ),
+}
+GOAL_UNITS: dict[str, tuple[str, ...]] = {
+    "kg": ("kg",),
+    "per_week": ("per_week", "/wk", "sessions/wk", "times/wk"),
+    "min_per_week": ("min_per_week", "min/wk", "min/week"),
+    "kg_per_week": ("kg_per_week", "kg/wk", "kg/week"),
+    "meals_per_day": ("meals_per_day", "meals/day"),
+    "days": ("days", "day"),
+    "weeks": ("weeks", "week"),
+}
+GOAL_NOTES: dict[str, tuple[str, ...]] = {
+    "in_progress": ("in_progress", "in progress", "active", "ongoing"),
+    "achieved": ("achieved", "completed", "reached"),
+    "ended": ("ended", "closed", "finished"),
+    "missed": ("missed", "failed", "not achieved", "unachieved"),
+    "all_time_best": ("all_time_best", "all-time best", "all time best", "record", "best"),
+}
 UNKNOWN = "unknown"  # what the analysis reports for a categorical field left blank
 
 
@@ -170,6 +251,7 @@ def new_dataset(source_format: str, metadata: dict[str, str] | None = None) -> D
         "daily_notes": [],
         "activity": [],
         "sleep": [],
+        "goals": [],
         "source_warnings": {},
     }
 
